@@ -15,13 +15,13 @@ This update adds a **native ad blocker**, **shortcuts to the most used apps** on
 
 ### Native ad blocker
 - Hooks WebView2's `WebResourceRequested` event in the app (Rust + `webview2-com`); no external program, proxy or extension is used.
-- Blocks requests to common ad and tracker hosts (about 150 domains, including subdomains) with an empty `403` response, and applies a heuristic to ad-like subdomains (`ads.`, `adserver.`, `doubleclick.`, `googlesyndication.`, ...).
+- Blocks requests to common ad and tracker hosts (about 150 domains, including subdomains, such as `doubleclick.net` and `googlesyndication.com`) with an empty `403` response, and applies a heuristic to hosts with ad-like subdomains (`ads.`, `adserver.`, `analytics.`, `tracker.`, ...).
 - Injects cosmetic CSS/JS at document start to hide common ad slots, including slots added later by scripts.
 - The menu shows how many requests were blocked in the current session.
 - Internal pages and localhost are never blocked.
 
 ### Start page
-- New **Most used apps** grid with inline SVG icons: Google, YouTube, Gmail, WhatsApp, GitHub, Wikipedia, X, Instagram, Netflix, Spotify, Discord and Facebook.
+- New **Most used apps** grid with inline icons: Google, YouTube, Gmail, WhatsApp, GitHub, Wikipedia, X, Instagram, Netflix, Spotify, Discord and Facebook.
 - The page scrolls on small windows and keeps the search box and engine buttons.
 
 ### Side menu
@@ -40,11 +40,12 @@ This update adds a **native ad blocker**, **shortcuts to the most used apps** on
 - Native WebView2 downloads save files to your Windows Downloads folder with unique names (`file (1).ext`, ...).
 - Downloads opens as a tab (`nucleo://downloads`) with the download state (downloading, completed or failed), file size, source host, search, **Open**, **Show in folder**, remove one entry and clear all.
 - Failed or cancelled downloads are listed too, with their state.
+- Downloads that were still running when Núcleo closed are marked as failed on the next start.
 - Stored in `%APPDATA%\Nucleo\downloads.txt`.
 
 ### Settings and language
 - Settings opens as a tab (`nucleo://settings`) with a **Language** section: **English** (default and original language) and **Español**.
-- Switching language translates the whole app instantly: chrome, tabs, menus, tooltips, window title, start page, History, Downloads and Settings; open local tabs reload in the new language.
+- Switching language translates the whole app instantly: chrome, tabs, menus, window title, start page, History, Downloads and Settings; open local tabs reload in the new language.
 - The language is saved in `%APPDATA%\Nucleo\config.txt` next to `engine=`.
 - English is now the original language of the app, installer, docs and repository.
 
@@ -77,8 +78,8 @@ History and the downloads list are new in 0.2.0, so they start empty.
 ## SHA-256 checksums
 
 ```
-a2abfd6c12c1fdfeba23598e0ed38584b99e366726a247ecf5816f78c5b4ad98  Nucleo-Setup.exe
-1efa2a8293bd495e486d5070204234445d734ca519b9a9091e9459f40ea081e9  Nucleo-0.2.0-win64.zip
+9d4af30ac19e67eb159ed4bdf91842327496ea39564d1cdce04a62a71aa680ea  Nucleo-Setup.exe
+a63a36e8a85e4695b791ca8781d5c4bc4472e094da17f42ef063e68444740003  Nucleo-0.2.0-win64.zip
 ```
 
 To check them in PowerShell:

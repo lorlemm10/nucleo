@@ -74,7 +74,7 @@ impl GlWindow {
             .with_preference(glutin_winit::ApiPreference::FallbackEgl)
             .with_window_attributes(Some(attributes.clone()))
             .build(event_loop, template, |mut configs| {
-                configs.next().expect("No hay configuración OpenGL")
+                configs.next().expect("No OpenGL configuration available")
             })
             .map_err(|error| format!("Could not start OpenGL: {error}"))?;
         let gl_display = gl_config.display();

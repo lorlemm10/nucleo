@@ -5,7 +5,7 @@
 //! URLs, file names) is embedded as JSON and rendered with `textContent` so a
 //! malicious page title can never inject markup or script.
 
-use crate::downloads::{DownloadEntry, DownloadState, Downloads};
+use crate::downloads::{DownloadEntry, Downloads};
 use crate::history::History;
 use crate::i18n::Language;
 
@@ -248,6 +248,11 @@ fn page_shell(language: Language, title: &str, body: &str, script: &str) -> Stri
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
+<script>
+  window.__nucleoIpc = function (message) {{
+    try {{ window.ipc.postMessage("%%IPC_TOKEN%%|" + message); }} catch (_) {{}}
+  }};
+</script>
 <style>{css}</style>
 </head>
 <body>
@@ -312,22 +317,15 @@ pub fn json_string(value: &str) -> String {
     out
 }
 
-fn translations_object(
-    language: Language,
-    empty_title: &str,
-    empty_body: &str,
-    clear_confirm: &str,
-) -> String {
+fn translations_object(language: Language, clear_confirm: &str) -> String {
     format!(
-        "{{locale:{locale},today:{today},yesterday:{yesterday},emptyTitle:{empty_title},emptyBody:{empty_body},noResults:{no_results},deleteLabel:{delete_label},clearConfirm:{clear_confirm},openLabel:{open_label},showLabel:{show_label},removeLabel:{remove_label},progress:{progress},done:{done},failed:{failed},from:{from_label},unknownSize:{unknown_size}}}",
+        "{{locale:{locale},today:{today},yesterday:{yesterday},noResults:{no_results},deleteLabel:{delete_label},clearConfirm:{clear_confirm},openLabel:{open_label},showLabel:{show_label},removeLabel:{remove_label},progress:{progress},done:{done},failed:{failed},from:{from_label},unknownSize:{unknown_size}}}",
         locale = json_string(match language {
             Language::En => "en-US",
             Language::Es => "es-ES",
         }),
         today = json_string(language.today()),
         yesterday = json_string(language.yesterday()),
-        empty_title = json_string(empty_title),
-        empty_body = json_string(empty_body),
         no_results = json_string(language.history_no_results()),
         delete_label = json_string(language.history_delete()),
         clear_confirm = json_string(clear_confirm),
@@ -360,14 +358,6 @@ fn history_data_json(history: &History) -> String {
     out
 }
 
-fn download_state_id(state: DownloadState) -> &'static str {
-    match state {
-        DownloadState::InProgress => "progress",
-        DownloadState::Completed => "done",
-        DownloadState::Failed => "failed",
-    }
-}
-
 fn download_entry_json(entry: &DownloadEntry) -> String {
     format!(
         "{{\"id\":{},\"url\":{},\"path\":{},\"name\":{},\"state\":{},\"ts\":{},\"size\":{}}}",
@@ -375,7 +365,7 @@ fn download_entry_json(entry: &DownloadEntry) -> String {
         json_string(&entry.url),
         json_string(&entry.path),
         json_string(&entry.file_name()),
-        json_string(download_state_id(entry.state)),
+        json_string(entry.state.id()),
         entry.started_at,
         entry
             .size
@@ -474,7 +464,7 @@ const HISTORY_SCRIPT: &str = r#"
       const row = document.createElement('div');
       row.className = 'row clickable';
       row.title = entry.url;
-      row.addEventListener('click', () => { try { window.ipc.postMessage('open:' + entry.url); } catch (_) {} });
+      row.addEventListener('click', () => { try { window.__nucleoIpc('open:' + entry.url); } catch (_) {} });
 
       const fav = document.createElement('div');
       fav.className = 'fav';
@@ -507,7 +497,7 @@ const HISTORY_SCRIPT: &str = r#"
       del.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>';
       del.addEventListener('click', (event) => {
         event.stopPropagation();
-        try { window.ipc.postMessage('history-delete:' + entry.url); } catch (_) {}
+        try { window.__nucleoIpc('history-delete:' + entry.url); } catch (_) {}
       });
       row.appendChild(del);
 
@@ -521,7 +511,7 @@ const HISTORY_SCRIPT: &str = r#"
   searchEl.addEventListener('input', render);
   clearBtn.addEventListener('click', () => {
     if (confirm(T.clearConfirm)) {
-      try { window.ipc.postMessage('history-clear'); } catch (_) {}
+      try { window.__nucleoIpc('history-clear'); } catch (_) {}
     }
   });
   render();
@@ -534,12 +524,7 @@ pub fn history_html(language: Language, history: &History) -> String {
         .replace("%%EMPTY_TITLE%%", &escape_html(language.history_empty_title()))
         .replace("%%EMPTY_BODY%%", &escape_html(language.history_empty_body()))
         .replace("%%NO_RESULTS%%", &escape_html(language.history_no_results()));
-    let translations = translations_object(
-        language,
-        language.history_empty_title(),
-        language.history_empty_body(),
-        language.history_clear_confirm(),
-    );
+    let translations = translations_object(language, language.history_clear_confirm());
     let script = HISTORY_SCRIPT
         .replace("%%DATA%%", &history_data_json(history))
         .replace("%%TRANSLATIONS%%", &translations);
@@ -674,14 +659,14 @@ const DOWNLOADS_SCRIPT: &str = r#"
         openBtn.type = 'button';
         openBtn.className = 'btn small';
         openBtn.textContent = T.openLabel;
-        openBtn.addEventListener('click', () => { try { window.ipc.postMessage('download-open:' + entry.id); } catch (_) {} });
+        openBtn.addEventListener('click', () => { try { window.__nucleoIpc('download-open:' + entry.id); } catch (_) {} });
         actions.appendChild(openBtn);
 
         const showBtn = document.createElement('button');
         showBtn.type = 'button';
         showBtn.className = 'btn small';
         showBtn.textContent = T.showLabel;
-        showBtn.addEventListener('click', () => { try { window.ipc.postMessage('download-show:' + entry.id); } catch (_) {} });
+        showBtn.addEventListener('click', () => { try { window.__nucleoIpc('download-show:' + entry.id); } catch (_) {} });
         actions.appendChild(showBtn);
       }
       const removeBtn = document.createElement('button');
@@ -690,7 +675,7 @@ const DOWNLOADS_SCRIPT: &str = r#"
       removeBtn.title = T.removeLabel;
       removeBtn.setAttribute('aria-label', T.removeLabel);
       removeBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>';
-      removeBtn.addEventListener('click', () => { try { window.ipc.postMessage('download-remove:' + entry.id); } catch (_) {} });
+      removeBtn.addEventListener('click', () => { try { window.__nucleoIpc('download-remove:' + entry.id); } catch (_) {} });
       actions.appendChild(removeBtn);
       row.appendChild(actions);
 
@@ -704,7 +689,7 @@ const DOWNLOADS_SCRIPT: &str = r#"
   searchEl.addEventListener('input', render);
   clearBtn.addEventListener('click', () => {
     if (confirm(T.clearConfirm)) {
-      try { window.ipc.postMessage('downloads-clear'); } catch (_) {}
+      try { window.__nucleoIpc('downloads-clear'); } catch (_) {}
     }
   });
   render();
@@ -717,12 +702,7 @@ pub fn downloads_html(language: Language, downloads: &Downloads) -> String {
         .replace("%%EMPTY_TITLE%%", &escape_html(language.downloads_empty_title()))
         .replace("%%EMPTY_BODY%%", &escape_html(language.downloads_empty_body()))
         .replace("%%NO_RESULTS%%", &escape_html(language.history_no_results()));
-    let translations = translations_object(
-        language,
-        language.downloads_empty_title(),
-        language.downloads_empty_body(),
-        language.downloads_clear_confirm(),
-    );
+    let translations = translations_object(language, language.downloads_clear_confirm());
     let script = DOWNLOADS_SCRIPT
         .replace("%%DATA%%", &downloads_data_json(downloads))
         .replace("%%TRANSLATIONS%%", &translations);
@@ -741,10 +721,7 @@ pub fn settings_html(language: Language) -> String {
     <button type="button" class="option {active_class}" data-lang="{id}" role="radio" aria-checked="{checked}">
       <span class="radio" aria-hidden="true"></span>
       <span class="optCode">{code}</span>
-      <span>
-        <span class="optName" style="display:block">{name}</span>
-        <span class="optSub" style="display:block">{sub}</span>
-      </span>
+      <span class="optName" style="display:block">{name}</span>
       <span class="optCheck" aria-hidden="true">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="{check_color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
       </span>
@@ -755,7 +732,6 @@ pub fn settings_html(language: Language) -> String {
             checked = if active { "true" } else { "false" },
             code = option.id().to_ascii_uppercase(),
             name = escape_html(option.native_name()),
-            sub = escape_html(option.native_name()),
             check_color = check_color,
         ));
     }
@@ -786,7 +762,7 @@ pub fn settings_html(language: Language) -> String {
   document.querySelectorAll('.option[data-lang]').forEach((option) => {
     option.addEventListener('click', () => {
       if (option.classList.contains('active')) return;
-      try { window.ipc.postMessage('lang:' + option.dataset.lang); } catch (_) {}
+      try { window.__nucleoIpc('lang:' + option.dataset.lang); } catch (_) {}
     });
   });
 "#;
@@ -803,6 +779,7 @@ fn escape_html(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::downloads::DownloadState;
     use crate::history::HistoryEntry;
 
     #[test]

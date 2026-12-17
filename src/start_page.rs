@@ -285,6 +285,11 @@ const TEMPLATE: &str = r#"<!doctype html>
     .appIcon { width: 30px; height: 30px; border-radius: 9px; }
   }
 </style>
+<script>
+  window.__nucleoIpc = function (message) {
+    try { window.ipc.postMessage("%%IPC_TOKEN%%|" + message); } catch (_) {}
+  };
+</script>
 </head>
 <body>
 <main class="wrap">
@@ -349,7 +354,7 @@ const TEMPLATE: &str = r#"<!doctype html>
   });
   document.querySelectorAll(".chip[data-engine]").forEach((chip) => {
     chip.addEventListener("click", () => {
-      try { window.ipc.postMessage("engine:" + chip.dataset.engine); } catch (_) {}
+      try { window.__nucleoIpc("engine:" + chip.dataset.engine); } catch (_) {}
     });
   });
   window.addEventListener("keydown", (event) => {

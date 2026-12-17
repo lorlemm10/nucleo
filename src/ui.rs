@@ -152,6 +152,7 @@ impl UiState {
         self.omnibox = browser.active_display_url();
         self.focus_request = false;
         self.select_all = false;
+        self.engine_menu_open = false;
         self.menu_open = false;
     }
 
@@ -1082,7 +1083,6 @@ impl UiState {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
-        let _ = h;
         actions
     }
 }

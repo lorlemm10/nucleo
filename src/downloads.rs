@@ -13,7 +13,7 @@ pub enum DownloadState {
 }
 
 impl DownloadState {
-    fn id(self) -> &'static str {
+    pub fn id(self) -> &'static str {
         match self {
             DownloadState::InProgress => "progress",
             DownloadState::Completed => "done",
@@ -59,16 +59,23 @@ pub struct Downloads {
 impl Downloads {
     pub fn load() -> Self {
         let path = data_file("downloads.txt");
-        let (entries, next_id) = path
+        let (mut entries, next_id) = path
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| parse_downloads(&text))
             .unwrap_or_default();
-        Self {
+        // A download that was still running when Núcleo closed can no longer
+        // finish: mark it as failed instead of showing a permanent spinner.
+        let changed = fail_stale(&mut entries);
+        let downloads = Self {
             entries,
             next_id,
             path,
+        };
+        if changed {
+            downloads.save();
         }
+        downloads
     }
 
     pub fn entries(&self) -> &[DownloadEntry] {
@@ -112,17 +119,23 @@ impl Downloads {
             .or_else(|| self.entries.iter().position(|entry| entry.url == url));
         let Some(index) = index else {
             let id = self.alloc_id();
+            let path = final_path
+                .map(|path| path.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let size = if success && !path.is_empty() {
+                std::fs::metadata(&path).ok().map(|meta| meta.len())
+            } else {
+                None
+            };
             self.entries.insert(
                 0,
                 DownloadEntry {
                     id,
                     url: url.to_string(),
-                    path: final_path
-                        .map(|path| path.to_string_lossy().to_string())
-                        .unwrap_or_default(),
+                    path,
                     state,
                     started_at: now,
-                    size: None,
+                    size,
                 },
             );
             self.entries.truncate(MAX_DOWNLOADS);
@@ -193,6 +206,17 @@ impl Downloads {
             path: None,
         }
     }
+}
+
+fn fail_stale(entries: &mut [DownloadEntry]) -> bool {
+    let mut changed = false;
+    for entry in entries {
+        if entry.state == DownloadState::InProgress {
+            entry.state = DownloadState::Failed;
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn parse_downloads(text: &str) -> (Vec<DownloadEntry>, u64) {
@@ -378,6 +402,32 @@ mod tests {
         assert_eq!(latest.state, DownloadState::Completed);
         assert_eq!(latest.path, "C:\\new\\file.zip");
         assert!(downloads.entries()[1].state == DownloadState::Failed);
+    }
+
+    #[test]
+    fn stale_in_progress_downloads_fail_on_load() {
+        let mut entries = vec![
+            DownloadEntry {
+                id: 2,
+                url: "https://example.com/a".to_string(),
+                path: "C:\\Downloads\\a".to_string(),
+                state: DownloadState::InProgress,
+                started_at: 20,
+                size: None,
+            },
+            DownloadEntry {
+                id: 1,
+                url: "https://example.com/b".to_string(),
+                path: "C:\\Downloads\\b".to_string(),
+                state: DownloadState::Completed,
+                started_at: 10,
+                size: Some(10),
+            },
+        ];
+        assert!(fail_stale(&mut entries));
+        assert_eq!(entries[0].state, DownloadState::Failed);
+        assert_eq!(entries[1].state, DownloadState::Completed);
+        assert!(!fail_stale(&mut entries));
     }
 
     #[test]

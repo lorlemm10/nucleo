@@ -25,10 +25,10 @@ fn main() {
             println!("cargo:rustc-link-arg={}", object.display());
         }
         Ok(status) => {
-            println!("cargo:warning=windres termino con error ({status}); el ejecutable no llevara icono");
+            println!("cargo:warning=windres failed ({status}); the executable will have no icon");
         }
         Err(error) => {
-            println!("cargo:warning=no se encontro windres ({error}); el ejecutable no llevara icono");
+            println!("cargo:warning=windres was not found ({error}); the executable will have no icon");
         }
     }
 }

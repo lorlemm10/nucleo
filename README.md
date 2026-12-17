@@ -105,8 +105,8 @@ Open **Settings → Apps → Installed apps**, find **Núcleo** and press **Unin
 
 ### Ad blocker
 
-- **Request blocking:** every WebView2 request is checked before it leaves the browser. Requests to hosts in the built-in ad/tracker blocklist (about 150 domains, including their subdomains) and to ad-like subdomains (`ads.`, `adserver.`, `doubleclick.`, `googlesyndication.`, ...) receive an empty `403` response.
-- **Cosmetic filtering:** a small CSS/JS snippet injected at document start hides common ad slots (`.adsbygoogle`, `.ad-banner`, `#ad-...`, `[id*="google_ads"]`, ...), including slots added later by scripts.
+- **Request blocking:** every WebView2 request is checked before it leaves the browser. Requests to hosts in the built-in ad/tracker blocklist (about 150 domains, including their subdomains, such as `doubleclick.net` and `googlesyndication.com`) and to hosts with ad-like subdomains (`ads.`, `adserver.`, `analytics.`, `tracker.`, ...) receive an empty `403` response.
+- **Cosmetic filtering:** a small CSS/JS snippet injected at document start hides common ad slots (`.adsbygoogle`, `[data-ad-slot]`, `[id^="google_ads_iframe"]`, `[class*="advertisement"]`, ...), including slots added later by scripts.
 - **Counter:** the menu shows how many requests were blocked in the current session. It resets when Núcleo restarts.
 - **Scope:** the blocker uses a curated built-in blocklist and heuristics; custom filter lists are not supported yet, so some sites may still show ads or sponsored content. It never blocks internal pages or localhost.
 
@@ -190,7 +190,7 @@ The installer lives in `installer/` and is a separate crate. It embeds `dist/Nuc
 - The window is native Windows (winit). The interface is drawn with egui over OpenGL (glow + glutin) at the top.
 - Each tab is a WebView2 child view placed below the interface. When the engine picker opens, the interface grows and the web view moves down. When the side menu opens, the web view narrows so the menu stays visible next to it.
 - The ad blocker hooks WebView2's `WebResourceRequested` event through `ICoreWebView2` / `webview2-com`, cancels matching requests with an empty 403 response and injects the cosmetic CSS/JS at document start.
-- Local pages are generated in Rust and loaded with `load_html`; their buttons and shortcuts talk to Rust through `window.ipc.postMessage` (domain `nucleo`).
+- Local pages are generated in Rust and loaded with `load_html`; their buttons and shortcuts talk to Rust through `window.ipc.postMessage` with a per-session token, so web pages cannot trigger privileged actions.
 - Downloads use WebView2's native download events (`with_download_started_handler` / `with_download_completed_handler`).
 - The WebView2 profile is stored in `%LOCALAPPDATA%\Nucleo\WebView2`, so the executable folder can be read-only.
 

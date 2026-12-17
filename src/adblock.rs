@@ -198,7 +198,6 @@ const BLOCKED_DOMAINS: &[&str] = &[
     // Verification, identity and other trackers
     "2o7.net",
     "adloox.com",
-    "admob.com",
     "admantx.com",
     "adsafeprotected.com",
     "an.facebook.com",
