@@ -1,102 +1,141 @@
 # Núcleo
 
-**Navegador web ligero para Windows, escrito en Rust, con dos motores de búsqueda: Tor (DuckDuckGo) y Chrononium (Google).**
+**A lightweight Windows web browser written in Rust, with a native ad blocker, history, downloads, app shortcuts and two search engines: Tor (DuckDuckGo) and Chrononium (Google).**
 
 ![Rust](https://img.shields.io/badge/Rust-2024-orange?logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
-![Licencia](https://img.shields.io/badge/licencia-MIT-green)
-![Versión](https://img.shields.io/badge/versión-0.1.0-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Version](https://img.shields.io/badge/version-0.2.0-blue)
 
-[⬇️ Descargar instalador](../../releases/latest/download/Nucleo-Setup.exe) · [⬇️ Descargar ZIP portable](../../releases/latest/download/Nucleo-0.1.0-win64.zip) · [Ver releases](../../releases/latest)
+[⬇️ Download installer](../../releases/latest/download/Nucleo-Setup.exe) · [⬇️ Download portable ZIP](../../releases/latest/download/Nucleo-0.2.0-win64.zip) · [All releases](../../releases/latest)
 
-![Página de inicio de Núcleo con el motor Tor](docs/screenshots/inicio-tor.png)
+![Núcleo start page](docs/screenshots/start-page.png)
 
-## Qué es
+## What is Núcleo
 
-Núcleo es un navegador web para Windows 10 y 11 de 64 bits. La interfaz, las pestañas, la barra de direcciones, el selector de motor, la página de inicio y toda la lógica están escritos en Rust. El contenido de las páginas web se renderiza con WebView2, el motor Chromium que incluye Windows.
+Núcleo is a web browser for 64-bit Windows 10 and 11. The interface, tabs, address bar, engine picker, start page, menu, history, downloads and all logic are written in Rust. Web content is rendered with WebView2, the Chromium engine included in Windows.
 
-- **Rápido y ligero:** ejecutable de 5,4 MB, sin Electron ni Node. La interfaz se dibuja con OpenGL (egui + glow) y solo se repinta cuando hay cambios.
-- **Dos motores:** Tor (DuckDuckGo) y Chrononium (Google), con un selector en línea que no tapa la página.
-- **Pestañas:** crea, cambia y cierra pestañas; cada una mantiene su propia vista web.
-- **Página de inicio local:** generada en Rust e incrustada en el ejecutable; se pinta al instante y no hace peticiones de red.
-- **Atajos de teclado:** Ctrl+L, Ctrl+T, Ctrl+W, Ctrl+R, F5, Alt+←/→, Esc y /.
-- **El motor elegido se recuerda:** se guarda en `%APPDATA%\Nucleo\config.txt`.
+- **Fast and light:** small executable (about 5.5 MB), no Electron or Node. The interface is drawn with OpenGL (egui + glow) and only repaints when something changes.
+- **Native ad blocker:** built into the browser, with no extensions or external programs. It blocks requests to ad and tracker hosts, hides common ad slots and shows how many requests were blocked this session in the menu.
+- **Two search engines:** Tor (DuckDuckGo) and Chrononium (Google), with an inline picker that does not cover the page.
+- **Start page with app shortcuts:** a grid with links to the 12 most used apps, plus search and engine buttons.
+- **Menu with History, Downloads and Settings:** open it from the top-right button or with the keyboard shortcuts.
+- **History:** local page with search, day grouping, remove one entry and clear all.
+- **Downloads:** native download manager with download state (downloading, completed or failed), search, Open, Show in folder and remove.
+- **English and Spanish:** English is the original language and the default; switch to Spanish instantly in Settings.
+- **Tabs:** create, switch and close tabs; each one keeps its own web view.
+- **Local start page:** generated in Rust and embedded in the executable; it renders instantly and makes no network requests.
+- **Keyboard shortcuts:** Ctrl+L, Ctrl+T, Ctrl+H, Ctrl+J, Ctrl+W, Ctrl+R, F5, Alt+←/→, Esc and /.
+- **Settings are remembered:** engine, language, history and downloads are saved in `%APPDATA%\Nucleo`.
 
-## Motores de búsqueda
+## Search engines
 
-| Motor | Proveedor | Descripción |
+| Engine | Provider | Description |
 | --- | --- | --- |
-| **Tor** | DuckDuckGo | El buscador por defecto de Tor Browser. Búsqueda privada, sin perfilado. Es el motor por defecto. |
-| **Chrononium** | Google | El buscador por defecto de Chromium. Resultados de Google. |
+| **Tor** | DuckDuckGo | The default search engine of Tor Browser. Private search, no profiling. It is the default engine. |
+| **Chrononium** | Google | The default search engine of Chromium. Google results. |
 
-> **Nota:** «Tor» aquí es el motor de búsqueda de Tor Browser (DuckDuckGo). Núcleo no enruta el tráfico por la red Tor.
+> **Note:** "Tor" here is the Tor Browser search engine (DuckDuckGo). Núcleo does not route traffic through the Tor network.
 
-Cambia de motor desde la pastilla de la barra superior o desde los botones de la página de inicio.
+Change engines from the pill in the top bar or from the buttons on the start page.
 
-## Capturas
+## Screenshots
 
-| Inicio con Chrononium | Selector de motor |
+| Start page | Menu and ad blocker |
 | --- | --- |
-| ![Inicio con Chrononium](docs/screenshots/inicio-chrononium.png) | ![Selector de motor en línea](docs/screenshots/selector-motores.png) |
+| ![Start page with most used apps](docs/screenshots/start-page.png) | ![Side menu with History, Downloads, Settings and ad blocker status](docs/screenshots/menu.png) |
 
-| Búsqueda con Tor (DuckDuckGo) | Búsqueda con Chrononium (Google) |
+| History | Downloads |
 | --- | --- |
-| ![Resultados de DuckDuckGo](docs/screenshots/busqueda-duckduckgo.png) | ![Resultados de Google](docs/screenshots/busqueda-chrononium.png) |
+| ![History page](docs/screenshots/history.png) | ![Downloads page](docs/screenshots/downloads.png) |
 
-## Descargar e instalar
-
-### Instalador (recomendado)
-
-1. Descarga **[Nucleo-Setup.exe](../../releases/latest/download/Nucleo-Setup.exe)**.
-2. Haz doble clic y pulsa **Sí**.
-3. Se instala solo para tu usuario en `%LOCALAPPDATA%\Programs\Nucleo`, crea accesos directos en el Escritorio y en el menú Inicio, y abre Núcleo. No pide permisos de administrador.
-
-### ZIP portable
-
-1. Descarga **[Nucleo-0.1.0-win64.zip](../../releases/latest/download/Nucleo-0.1.0-win64.zip)**.
-2. Descomprímelo donde quieras y ejecuta `nucleo.exe`. No separes `WebView2Loader.dll` de `nucleo.exe`.
-
-### Requisitos
-
-- Windows 10 u 11 de 64 bits.
-- Microsoft Edge WebView2 Runtime. Windows 11 ya lo incluye; en Windows 10 se descarga gratis en [la web de Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/). El instalador comprueba si falta y ofrece abrir la página de descarga.
-
-### Aviso de Windows
-
-Los ejecutables no están firmados con un certificado de código. Es posible que Windows muestre «Windows protegió tu PC»: pulsa **Más información** → **Ejecutar de todas formas**.
-
-### Desinstalar
-
-Abre **Configuración → Aplicaciones → Aplicaciones instaladas**, busca **Núcleo** y pulsa **Desinstalar**. También puedes ejecutar `Desinstalar.cmd` dentro de la carpeta de instalación. Se borran los accesos directos, la entrada del registro, la carpeta de instalación y los datos de Núcleo (`%LOCALAPPDATA%\Nucleo` y `%APPDATA%\Nucleo`).
-
-## Uso
-
-- Escribe en la barra superior o en la página de inicio. Si el texto es una dirección, se abre; si no, se busca con el motor activo.
-- Pulsa la pastilla del motor (arriba a la derecha) para cambiar entre Tor y Chrononium.
-- La página de inicio tiene su propio buscador y botones de motor.
-
-### Atajos
-
-| Atajo | Acción |
+| Settings (language) | Start page in Spanish |
 | --- | --- |
-| `Ctrl+L` | Ir a la barra de direcciones |
-| `Ctrl+T` | Nueva pestaña |
-| `Ctrl+W` | Cerrar pestaña (cierra la ventana si era la última) |
-| `Ctrl+R` / `F5` | Recargar |
-| `Alt+←` / `Alt+→` | Atrás / adelante |
-| `Esc` | Cancelar la edición o cerrar el selector de motor |
-| `/` | Enfocar el buscador de la página de inicio |
+| ![Settings page with English and Spanish](docs/screenshots/settings.png) | ![Start page in Spanish](docs/screenshots/start-page-es.png) |
 
-## Datos y privacidad
+## What's new in 0.2.0
 
-- Motor elegido: `%APPDATA%\Nucleo\config.txt`.
-- Perfil web (caché, cookies, almacenamiento): `%LOCALAPPDATA%\Nucleo\WebView2`.
-- La página de inicio es local: no hace peticiones de red.
-- Núcleo no incluye telemetría ni analítica.
+- Native ad blocker: blocks requests to common ad and tracker hosts (including ad-like subdomains), hides common ad slots with cosmetic CSS and shows the blocked count for the current session in the menu.
+- Start page shortcuts to the most used apps: Google, YouTube, Gmail, WhatsApp, GitHub, Wikipedia, X, Instagram, Netflix, Spotify, Discord and Facebook.
+- Side menu (top-right button) with New tab, History, Downloads and Settings; the page narrows so the menu stays beside it instead of covering it.
+- History page: search, day grouping, delete one entry, clear all; saved in `%APPDATA%\Nucleo\history.txt` (up to 500 entries).
+- Downloads page: native WebView2 downloads with their state (downloading, completed or failed), search, Open, Show in folder, remove one or clear all; saved in `%APPDATA%\Nucleo\downloads.txt`.
+- Settings page: switch the whole interface between **English** (original language and default) and **Spanish**; changes apply instantly and are remembered.
+- New shortcuts: `Ctrl+H` (History) and `Ctrl+J` (Downloads).
+- English is now the original language of the app, installer, docs and this repository.
 
-## Compilar
+See [docs/release-v0.2.0.md](docs/release-v0.2.0.md) for the full release notes.
 
-Requisitos: Rust estable, un enlazador de C++ (MinGW-w64 o MSVC) y WebView2 Runtime. Para incrustar el icono y la versión hace falta `windres` (viene con MinGW-w64); si no está, la compilación sigue sin icono.
+## Download and install
+
+### Installer (recommended)
+
+1. Download **[Nucleo-Setup.exe](../../releases/latest/download/Nucleo-Setup.exe)**.
+2. Double-click it and press **Yes**.
+3. It installs for your user only in `%LOCALAPPDATA%\Programs\Nucleo`, creates Desktop and Start Menu shortcuts, and opens Núcleo. It does not ask for administrator rights.
+
+### Portable ZIP
+
+1. Download **[Nucleo-0.2.0-win64.zip](../../releases/latest/download/Nucleo-0.2.0-win64.zip)**.
+2. Extract it wherever you want and run `nucleo.exe`. Keep `WebView2Loader.dll` next to `nucleo.exe`.
+
+### Requirements
+
+- 64-bit Windows 10 or 11.
+- Microsoft Edge WebView2 Runtime. Windows 11 already includes it; on Windows 10 you can download it for free from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/). The installer checks whether it is missing and offers to open the download page.
+
+### Windows warning
+
+The executables are not signed with a code certificate. Windows may show "Windows protected your PC": press **More info** → **Run anyway**.
+
+### Uninstall
+
+Open **Settings → Apps → Installed apps**, find **Núcleo** and press **Uninstall**. You can also run `Uninstall.cmd` inside the install folder. This removes the shortcuts, the registry entry, the install folder and the Núcleo data (`%LOCALAPPDATA%\Nucleo` and `%APPDATA%\Nucleo`).
+
+> Upgrading from 0.1.0: run the new `Nucleo-Setup.exe`. Your settings, history and downloads are kept, and the old `Desinstalar.cmd` is replaced by `Uninstall.cmd`.
+
+## Usage
+
+- Type in the top bar or on the start page. If the text is an address, it opens; otherwise it is searched with the active engine.
+- Press the engine pill (top right) to switch between Tor and Chrononium.
+- Press the **menu button** (top right, next to the engine pill) to open the side menu: New tab, History, Downloads, Settings, and the ad blocker status.
+- **History** and **Downloads** open as tabs; they update automatically when new pages are visited or files are downloaded.
+- **Settings → Language** switches between English and Español; every screen, tab title, menu item and local page changes immediately.
+- Downloads are saved directly to your Windows **Downloads** folder with a unique name (`file (1).ext`, `file (2).ext`, ...) without asking.
+
+### Ad blocker
+
+- **Request blocking:** every WebView2 request is checked before it leaves the browser. Requests to hosts in the built-in ad/tracker blocklist (about 150 domains, including their subdomains) and to ad-like subdomains (`ads.`, `adserver.`, `doubleclick.`, `googlesyndication.`, ...) receive an empty `403` response.
+- **Cosmetic filtering:** a small CSS/JS snippet injected at document start hides common ad slots (`.adsbygoogle`, `.ad-banner`, `#ad-...`, `[id*="google_ads"]`, ...), including slots added later by scripts.
+- **Counter:** the menu shows how many requests were blocked in the current session. It resets when Núcleo restarts.
+- **Scope:** the blocker uses a curated built-in blocklist and heuristics; custom filter lists are not supported yet, so some sites may still show ads or sponsored content. It never blocks internal pages or localhost.
+
+### Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+L` | Go to the address bar |
+| `Ctrl+T` | New tab |
+| `Ctrl+H` | Open History in a new tab |
+| `Ctrl+J` | Open Downloads in a new tab |
+| `Ctrl+W` | Close tab (closes the window if it was the last one) |
+| `Ctrl+R` / `F5` | Reload |
+| `Alt+←` / `Alt+→` | Back / forward |
+| `Esc` | Cancel editing, close the menu or close the engine picker |
+| `/` | Focus the start page search box |
+
+## Data and privacy
+
+- Settings (engine and language): `%APPDATA%\Nucleo\config.txt`.
+- History: `%APPDATA%\Nucleo\history.txt` (up to 500 web pages; local pages are not recorded).
+- Downloads list: `%APPDATA%\Nucleo\downloads.txt` (files are saved to your Downloads folder).
+- Web profile (cache, cookies, storage): `%LOCALAPPDATA%\Nucleo\WebView2`.
+- The start page, History, Downloads and Settings pages are local: they make no network requests.
+- Núcleo has no telemetry or analytics.
+
+## Build
+
+Requirements: stable Rust, a C++ linker (MinGW-w64 or MSVC) and WebView2 Runtime. To embed the icon and version info you need `windres` (included in MinGW-w64); without it the build still works without an icon.
 
 ```sh
 cargo build --release
@@ -105,47 +144,56 @@ cp target/release/nucleo.exe dist/Nucleo/
 cp target/release/build/webview2-com-sys/*/out/x64/WebView2Loader.dll dist/Nucleo/
 ```
 
-Para generar todo de una vez (app, instalador y ZIP portable):
+To build everything at once (app, installer and portable ZIP):
 
 ```sh
+export PATH="$HOME/.cargo/bin:$HOME/.local/toolchains/mingw64/bin:$PATH"
 bash scripts/package.sh
 ```
 
-Pruebas:
+Tests:
 
 ```sh
 cargo test
 ```
 
-El instalador vive en `installer/` y es un crate independiente. Incrusta `dist/Nucleo/nucleo.exe` y `WebView2Loader.dll` dentro de `Nucleo-Setup.exe`, así que hay que reconstruirlo cada vez que cambie la app (`scripts/package.sh` lo hace).
+The installer lives in `installer/` and is a separate crate. It embeds `dist/Nucleo/nucleo.exe` and `WebView2Loader.dll` inside `Nucleo-Setup.exe`, so rebuild it every time the app changes (`scripts/package.sh` does this).
 
-## Estructura del proyecto
+## Project structure
 
-| Archivo | Contenido |
+| File | Contents |
 | --- | --- |
-| `src/main.rs` | Ventana (winit + glutin/OpenGL), bucle de eventos, atajos y coordinación entre UI y WebView2 |
-| `src/ui.rs` | Barra de pestañas, botones de navegación, barra de direcciones, selector de motor y barra de carga (egui dibujado a mano) |
-| `src/browser.rs` | Pestañas, WebViews hijas de WebView2, navegación, historial y comunicación con la página |
-| `src/engines.rs` | Definición de Tor y Chrononium, resolución de direcciones/búsquedas y títulos |
-| `src/start_page.rs` | Página de inicio local, generada e incrustada en Rust (sin red) |
-| `src/config.rs` | Persistencia del motor elegido y ubicación del perfil de WebView2 |
-| `installer/` | Instalador `Nucleo-Setup.exe` (copia archivos, crea accesos directos, registra desinstalación y comprueba WebView2) |
-| `assets/` | Icono (`nucleo.ico`) y recursos de Windows (icono y versión) |
-| `build.rs` | Incrusta el icono y la versión en `nucleo.exe` |
-| `scripts/make-icon.ps1` | Genera `assets/nucleo.ico` |
-| `scripts/package.sh` | Compila la app, el instalador y el ZIP portable |
-| `scripts/publish-github.sh` | Publica el repositorio y la release en GitHub con GitHub CLI |
-| `packaging/LEEME.txt` | Instrucciones que van dentro del ZIP portable |
-| `docs/screenshots/` | Capturas usadas en este README |
-| `docs/release-v0.1.0.md` | Notas de la versión 0.1.0 |
+| `src/main.rs` | Window (winit + glutin/OpenGL), event loop, actions/events and coordination between the UI and WebView2 |
+| `src/ui.rs` | Hand-drawn egui chrome: tabs, navigation buttons, address bar, engine picker, side menu, icons and loading bar |
+| `src/browser.rs` | Tabs, WebView2 child views, navigation, internal pages, history and downloads coordination, IPC |
+| `src/engines.rs` | Tor and Chrononium definitions, address/search resolution and titles |
+| `src/start_page.rs` | Local start page, generated in Rust (search, engines and most used apps) |
+| `src/pages.rs` | Local History, Downloads and Settings pages generated in Rust |
+| `src/adblock.rs` | Native WebView2 ad blocker: blocklist, heuristics, 403 responses and cosmetic filters |
+| `src/i18n.rs` | English and Spanish translations |
+| `src/history.rs` | History entries, dedupe, 500-entry cap and persistence |
+| `src/downloads.rs` | Download entries, persistence, unique paths, Open and Show in folder |
+| `src/config.rs` | Persistence of engine and language, and WebView2 profile location |
+| `installer/` | `Nucleo-Setup.exe` installer (copies files, creates shortcuts, registers the uninstaller and checks WebView2) |
+| `assets/` | Icon (`nucleo.ico`) and Windows resources (icon and version info) |
+| `build.rs` | Embeds the icon and version into `nucleo.exe` |
+| `scripts/make-icon.ps1` | Generates `assets/nucleo.ico` |
+| `scripts/package.sh` | Builds the app, the installer and the portable ZIP |
+| `scripts/publish-github.sh` | Publishes the repository and the release on GitHub with GitHub CLI |
+| `packaging/README.txt` | Instructions included in the portable ZIP |
+| `docs/screenshots/` | Screenshots used in this README |
+| `docs/release-v0.1.0.md` | Release notes for 0.1.0 |
+| `docs/release-v0.2.0.md` | Release notes for 0.2.0 |
 
-## Cómo funciona
+## How it works
 
-- La ventana es nativa de Windows (winit). La interfaz se dibuja con egui sobre OpenGL (glow + glutin) en la parte superior.
-- Cada pestaña es una vista hija de WebView2 colocada debajo de la interfaz. Al abrir el selector de motor, la interfaz crece y la vista web se desplaza hacia abajo.
-- La página de inicio se genera en Rust y se carga con `with_html`; los botones de motor y los atajos de la página se comunican con Rust mediante IPC.
-- El perfil de WebView2 se guarda en `%LOCALAPPDATA%\Nucleo\WebView2`, así que la carpeta del ejecutable puede ser de solo lectura.
+- The window is native Windows (winit). The interface is drawn with egui over OpenGL (glow + glutin) at the top.
+- Each tab is a WebView2 child view placed below the interface. When the engine picker opens, the interface grows and the web view moves down. When the side menu opens, the web view narrows so the menu stays visible next to it.
+- The ad blocker hooks WebView2's `WebResourceRequested` event through `ICoreWebView2` / `webview2-com`, cancels matching requests with an empty 403 response and injects the cosmetic CSS/JS at document start.
+- Local pages are generated in Rust and loaded with `load_html`; their buttons and shortcuts talk to Rust through `window.ipc.postMessage` (domain `nucleo`).
+- Downloads use WebView2's native download events (`with_download_started_handler` / `with_download_completed_handler`).
+- The WebView2 profile is stored in `%LOCALAPPDATA%\Nucleo\WebView2`, so the executable folder can be read-only.
 
-## Licencia
+## License
 
 [MIT](LICENSE) © Núcleo contributors

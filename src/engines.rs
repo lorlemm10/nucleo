@@ -1,6 +1,8 @@
 use url::Url;
 use url::form_urlencoded;
 
+use crate::i18n::Language;
+
 /// The two search engines available in the browser.
 ///
 /// "Chrononium" is the name this browser uses for the search engine that
@@ -44,10 +46,11 @@ impl EngineId {
         }
     }
 
-    pub fn tagline(self) -> &'static str {
-        match self {
-            EngineId::Tor => "DuckDuckGo · privacidad",
-            EngineId::Chrononium => "Google · Chromium",
+    pub fn tagline(self, language: Language) -> &'static str {
+        match (self, language) {
+            (EngineId::Tor, Language::En) => "DuckDuckGo · privacy",
+            (EngineId::Tor, Language::Es) => "DuckDuckGo · privacidad",
+            (EngineId::Chrononium, _) => "Google · Chromium",
         }
     }
 
@@ -72,12 +75,19 @@ impl EngineId {
         }
     }
 
-    pub fn placeholder(self) -> String {
-        format!(
-            "Busca con {} ({}) o escribe una dirección",
-            self.name(),
-            self.provider()
-        )
+    pub fn placeholder(self, language: Language) -> String {
+        match language {
+            Language::En => format!(
+                "Search with {} ({}) or type an address",
+                self.name(),
+                self.provider()
+            ),
+            Language::Es => format!(
+                "Busca con {} ({}) o escribe una dirección",
+                self.name(),
+                self.provider()
+            ),
+        }
     }
 
     pub fn search_url(self, query: &str) -> String {
@@ -119,9 +129,6 @@ pub fn resolve_target(input: &str, engine: EngineId) -> Target {
             if matches!(url.scheme(), "http" | "https" | "file") {
                 return Target::Url(url.to_string());
             }
-            if url.scheme() == "nucleo" {
-                return Target::Start;
-            }
             // Unknown or unsafe schemes (javascript:, data:, etc.) are searched.
             if text.contains("://") {
                 return Target::Url(engine.search_url(text));
@@ -159,20 +166,20 @@ pub fn resolve_target(input: &str, engine: EngineId) -> Target {
 }
 
 /// A short host name for tabs and window titles.
-pub fn host_title(url: &str) -> String {
+pub fn host_title(url: &str, language: Language) -> String {
     Url::parse(url)
         .ok()
         .and_then(|parsed| parsed.host_str().map(|host| host.to_string()))
         .map(|host| host.trim_start_matches("www.").to_string())
         .filter(|host| !host.is_empty())
-        .unwrap_or_else(|| "Página web".to_string())
+        .unwrap_or_else(|| language.web_page().to_string())
 }
 
 /// Keep page titles compact for the tab strip and window caption.
-pub fn clean_title(title: &str) -> String {
+pub fn clean_title(title: &str, language: Language) -> String {
     let collapsed = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
-        return "Nueva pestaña".to_string();
+        return language.new_tab().to_string();
     }
     let mut chars = collapsed.chars();
     let shortened: String = chars.by_ref().take(72).collect();
@@ -227,5 +234,22 @@ mod tests {
             panic!("expected search URL");
         };
         assert!(url.starts_with("https://duckduckgo.com/?q="));
+    }
+
+    #[test]
+    fn english_and_spanish_strings() {
+        assert_eq!(
+            EngineId::Tor.placeholder(Language::En),
+            "Search with Tor (DuckDuckGo) or type an address"
+        );
+        assert_eq!(
+            EngineId::Chrononium.placeholder(Language::Es),
+            "Busca con Chrononium (Google) o escribe una dirección"
+        );
+        assert_eq!(EngineId::Tor.tagline(Language::En), "DuckDuckGo · privacy");
+        assert_eq!(EngineId::Tor.tagline(Language::Es), "DuckDuckGo · privacidad");
+        assert_eq!(clean_title("   ", Language::En), "New tab");
+        assert_eq!(clean_title("   ", Language::Es), "Nueva pestaña");
+        assert_eq!(host_title("not a url", Language::En), "Web page");
     }
 }

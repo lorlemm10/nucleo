@@ -1,8 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adblock;
 mod browser;
 mod config;
+mod downloads;
 mod engines;
+mod history;
+mod i18n;
+mod pages;
 mod start_page;
 mod ui;
 
@@ -19,8 +24,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Icon, Theme, Window, WindowId};
 
-use browser::{Browser, BrowserEvent};
-use engines::clean_title;
+use browser::{Browser, BrowserEvent, NewTabContent, TabKind};
+use history::is_web_url;
+use pages::InternalPage;
 use ui::{UiAction, UiState};
 
 /// Events delivered to the winit loop from egui and from WebView2 callbacks.
@@ -70,14 +76,14 @@ impl GlWindow {
             .build(event_loop, template, |mut configs| {
                 configs.next().expect("No hay configuración OpenGL")
             })
-            .map_err(|error| format!("No se pudo iniciar OpenGL: {error}"))?;
+            .map_err(|error| format!("Could not start OpenGL: {error}"))?;
         let gl_display = gl_config.display();
 
         let raw_handle = window
             .as_ref()
             .map(|w| w.window_handle().map(|h| h.as_raw()))
             .transpose()
-            .map_err(|error| format!("No se pudo obtener la ventana: {error}"))?;
+            .map_err(|error| format!("Could not get the window: {error}"))?;
         let context_attributes =
             glutin::context::ContextAttributesBuilder::new().build(raw_handle);
         let fallback_attributes = glutin::context::ContextAttributesBuilder::new()
@@ -88,12 +94,12 @@ impl GlWindow {
                 .create_context(&gl_config, &context_attributes)
                 .or_else(|_| gl_display.create_context(&gl_config, &fallback_attributes))
         }
-        .map_err(|error| format!("No se pudo crear el contexto OpenGL: {error}"))?;
+        .map_err(|error| format!("Could not create the OpenGL context: {error}"))?;
 
         let window = match window.take() {
             Some(window) => window,
             None => glutin_winit::finalize_window(event_loop, attributes, &gl_config)
-                .map_err(|error| format!("No se pudo crear la ventana: {error}"))?,
+                .map_err(|error| format!("Could not create the window: {error}"))?,
         };
 
         let (width, height): (u32, u32) = window.inner_size().into();
@@ -102,16 +108,16 @@ impl GlWindow {
                 .build(
                     window
                         .window_handle()
-                        .map_err(|error| format!("No se pudo obtener la ventana: {error}"))?
+                        .map_err(|error| format!("Could not get the window: {error}"))?
                         .as_raw(),
                     NonZeroU32::new(width).unwrap_or(NonZeroU32::MIN),
                     NonZeroU32::new(height).unwrap_or(NonZeroU32::MIN),
                 );
         let gl_surface = unsafe { gl_display.create_window_surface(&gl_config, &surface_attributes) }
-            .map_err(|error| format!("No se pudo crear la superficie OpenGL: {error}"))?;
+            .map_err(|error| format!("Could not create the OpenGL surface: {error}"))?;
         let gl_context = not_current
             .make_current(&gl_surface)
-            .map_err(|error| format!("No se pudo activar OpenGL: {error}"))?;
+            .map_err(|error| format!("Could not enable OpenGL: {error}"))?;
         let _ = gl_surface.set_swap_interval(
             &gl_context,
             glutin::surface::SwapInterval::Wait(NonZeroU32::MIN),
@@ -211,7 +217,7 @@ impl App {
             let window = gl_window.window();
 
             ui.prepare(browser);
-            browser.sync_layout(window, ui.chrome_height());
+            browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
 
             let mut actions = Vec::new();
             egui.run(window, |root_ui| {
@@ -233,10 +239,11 @@ impl App {
         self.apply_actions(actions);
 
         let ui_height = self.ui.chrome_height();
+        let side_panel = self.ui.side_panel_width();
         if let (Some(gl_window), Some(browser)) =
             (self.gl_window.as_ref(), self.browser.as_mut())
         {
-            browser.sync_layout(gl_window.window(), ui_height);
+            browser.sync_layout(gl_window.window(), ui_height, side_panel);
         }
         self.sync_window_title();
     }
@@ -257,11 +264,14 @@ impl App {
             return;
         };
         let window = gl_window.window();
+        // The chrome may have opened or closed the menu or the engine picker
+        // during this frame; update the WebView bounds before creating tabs.
+        browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
 
         for action in actions {
             match action {
                 UiAction::Navigate(input) => {
-                    ui.engine_menu_open = false;
+                    ui.close_overlays();
                     if input.trim().is_empty() {
                         ui.omnibox.clear();
                         ui.editing = true;
@@ -275,13 +285,30 @@ impl App {
                         ui.omnibox = browser.active_display_url();
                     }
                 }
-                UiAction::NewTab => match browser.create_tab(window, None, proxy, false) {
-                    Ok(_) => {
-                        ui.begin_new_tab(browser);
-                        browser.focus_parent_active();
+                UiAction::NewTab => {
+                    ui.close_overlays();
+                    browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                    match browser.create_tab(window, NewTabContent::Start, proxy, false) {
+                        Ok(_) => {
+                            ui.begin_new_tab(browser);
+                            browser.focus_parent_active();
+                        }
+                        Err(error) => eprintln!("{error}"),
                     }
-                    Err(error) => eprintln!("{error}"),
-                },
+                }
+                UiAction::OpenInternal(page) => {
+                    ui.close_overlays();
+                    browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                    match browser.create_tab(window, NewTabContent::Internal(page), proxy, true) {
+                        Ok(_) => {
+                            ui.sync_to_active(browser);
+                            browser.update_history_flags();
+                            browser.focus_active();
+                            browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                        }
+                        Err(error) => eprintln!("{error}"),
+                    }
+                }
                 UiAction::CloseTab(index) => {
                     let remaining = browser.close_tab(index);
                     if !remaining {
@@ -299,18 +326,21 @@ impl App {
                     browser.focus_active();
                 }
                 UiAction::Back => {
+                    ui.close_overlays();
                     browser.back_active();
                     ui.sync_to_active(browser);
                     browser.update_history_flags();
                     browser.focus_active();
                 }
                 UiAction::Forward => {
+                    ui.close_overlays();
                     browser.forward_active();
                     ui.sync_to_active(browser);
                     browser.update_history_flags();
                     browser.focus_active();
                 }
                 UiAction::Reload => {
+                    ui.close_overlays();
                     ui.sync_to_active(browser);
                     browser.reload_active();
                     browser.focus_active();
@@ -321,6 +351,7 @@ impl App {
                     browser.focus_active();
                 }
                 UiAction::Home => {
+                    ui.close_overlays();
                     browser.go_home();
                     ui.sync_to_active(browser);
                     browser.update_history_flags();
@@ -329,7 +360,10 @@ impl App {
                 UiAction::SelectEngine(engine) => {
                     let was_editing = ui.editing;
                     browser.set_engine(engine);
-                    config::save_engine(engine);
+                    config::save(&config::Config {
+                        engine,
+                        language: browser.language,
+                    });
                     ui.on_engine_changed(browser, false);
                     if was_editing {
                         browser.focus_parent_active();
@@ -361,6 +395,13 @@ impl App {
             return;
         };
 
+        let on_internal = |browser: &Browser, kind: TabKind| {
+            browser
+                .active_tab()
+                .map(|tab| tab.kind == kind)
+                .unwrap_or(false)
+        };
+
         match event {
             BrowserEvent::Navigation { tab, url } => {
                 browser.mark_navigation(tab, &url);
@@ -377,12 +418,12 @@ impl App {
                     browser.update_history_flags();
                 }
             }
-            BrowserEvent::StartLoaded { tab } => {
-                browser.mark_start_loaded(tab);
+            BrowserEvent::LocalLoaded { tab } => {
+                browser.mark_local_loaded(tab);
                 if browser.active_id() == Some(tab) {
                     browser.update_history_flags();
                     if !ui.editing {
-                        ui.omnibox.clear();
+                        ui.omnibox = browser.active_display_url();
                     }
                     // WebView2 may grab keyboard focus while loading the local
                     // page. Keep typing in the address bar while it is active.
@@ -394,22 +435,24 @@ impl App {
             }
             BrowserEvent::Title { tab, title } => {
                 if browser.index_of(tab).is_some() {
-                    let title = clean_title(&title);
                     browser.set_title(tab, &title);
                 }
             }
             BrowserEvent::NewWindow { url } => {
                 // Only open regular web pages in a new tab; never local files
                 // or custom protocols requested by a page.
-                let lower = url.trim().to_ascii_lowercase();
-                let is_web = lower.starts_with("http://") || lower.starts_with("https://");
-                if is_web {
+                if is_web_url(&url) {
                     if let Some(gl_window) = gl_window.as_ref() {
                         let window = gl_window.window();
-                        match browser.create_tab(window, Some(url), proxy, true) {
+                        match browser.create_tab(window, NewTabContent::Url(url), proxy, true) {
                             Ok(_) => {
                                 ui.sync_to_active(browser);
-                                browser.sync_layout(window, ui.chrome_height());
+                                browser.update_history_flags();
+                                browser.sync_layout(
+                                    window,
+                                    ui.chrome_height(),
+                                    ui.side_panel_width(),
+                                );
                             }
                             Err(error) => eprintln!("{error}"),
                         }
@@ -425,13 +468,26 @@ impl App {
                         ui.focus_omnibox(browser);
                         browser.focus_parent_active();
                     }
-                    "t" => {
+                    "t" | "h" | "j" => {
                         if let Some(gl_window) = gl_window.as_ref() {
                             let window = gl_window.window();
-                            if browser.create_tab(window, None, proxy, false).is_ok() {
-                                ui.begin_new_tab(browser);
-                                browser.focus_parent_active();
-                                browser.sync_layout(window, ui.chrome_height());
+                            let content = match key.as_str() {
+                                "h" => NewTabContent::Internal(InternalPage::History),
+                                "j" => NewTabContent::Internal(InternalPage::Downloads),
+                                _ => NewTabContent::Start,
+                            };
+                            ui.close_overlays();
+                            browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                            if browser.create_tab(window, content, proxy, true).is_ok() {
+                                if key == "t" {
+                                    ui.begin_new_tab(browser);
+                                    browser.focus_parent_active();
+                                } else {
+                                    ui.sync_to_active(browser);
+                                    browser.focus_active();
+                                }
+                                browser.update_history_flags();
+                                browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
                             }
                         }
                     }
@@ -461,8 +517,81 @@ impl App {
             BrowserEvent::SelectEngine { engine } => {
                 if browser.engine != engine {
                     browser.set_engine(engine);
-                    config::save_engine(engine);
+                    config::save(&config::Config {
+                        engine,
+                        language: browser.language,
+                    });
                     ui.on_engine_changed(browser, true);
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::SetLanguage { language } => {
+                if browser.language != language {
+                    browser.set_language(language);
+                    config::save(&config::Config {
+                        engine: browser.engine,
+                        language,
+                    });
+                    ui.editing = false;
+                    ui.close_overlays();
+                    ui.sync_to_active(browser);
+                    browser.update_history_flags();
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::OpenUrl { url } => {
+                if is_web_url(&url) {
+                    ui.close_overlays();
+                    ui.editing = false;
+                    browser.navigate_active(&url);
+                    browser.update_history_flags();
+                    browser.focus_active();
+                    ui.omnibox = browser.active_display_url();
+                }
+            }
+            BrowserEvent::HistoryDelete { url } => {
+                browser.delete_history(&url);
+                if !ui.editing && on_internal(browser, TabKind::History) {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::HistoryClear => {
+                browser.clear_history();
+                if !ui.editing && on_internal(browser, TabKind::History) {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::DownloadOpen { id } => {
+                if let Err(error) = browser.open_download(id) {
+                    eprintln!("download: {error}");
+                }
+            }
+            BrowserEvent::DownloadShow { id } => {
+                if let Err(error) = browser.show_download(id) {
+                    eprintln!("download: {error}");
+                }
+            }
+            BrowserEvent::DownloadRemove { id } => {
+                browser.remove_download(id);
+                if !ui.editing && on_internal(browser, TabKind::Downloads) {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::DownloadsClear => {
+                browser.clear_downloads();
+                if !ui.editing && on_internal(browser, TabKind::Downloads) {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::DownloadStarted { url, path } => {
+                browser.download_started(&url, &path);
+                if !ui.editing && on_internal(browser, TabKind::Downloads) {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::DownloadFinished { url, path, success } => {
+                browser.download_finished(&url, path.as_deref(), success);
+                if !ui.editing && on_internal(browser, TabKind::Downloads) {
                     browser.focus_active();
                 }
             }
@@ -495,11 +624,11 @@ impl ApplicationHandler<UserEvent> for App {
                 let _ = proxy.send_event(UserEvent::Repaint(info.delay));
             });
 
-        let engine = config::load_engine();
-        let browser = match Browser::new(gl_window.window(), engine, self.proxy.clone()) {
+        let config = config::load();
+        let browser = match Browser::new(gl_window.window(), config, self.proxy.clone()) {
             Ok(browser) => browser,
             Err(error) => fatal(&format!(
-                "No se pudo iniciar el motor web (WebView2): {error}"
+                "Could not start the web engine (WebView2): {error}"
             )),
         };
         self.last_title = browser.window_title();
@@ -518,7 +647,11 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // Make sure the first WebView sits below the full chrome.
         if let (Some(gl_window), Some(browser)) = (self.gl_window.as_ref(), self.browser.as_mut()) {
-            browser.sync_layout(gl_window.window(), self.ui.chrome_height());
+            browser.sync_layout(
+                gl_window.window(),
+                self.ui.chrome_height(),
+                self.ui.side_panel_width(),
+            );
         }
     }
 
@@ -688,10 +821,10 @@ fn fatal(message: &str) -> ! {
 fn main() {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
-        .expect("no se pudo crear el bucle de eventos");
+        .expect("could not create the event loop");
     let proxy = event_loop.create_proxy();
     let mut app = App::new(proxy);
     if let Err(error) = event_loop.run_app(&mut app) {
-        fatal(&format!("Error del bucle de eventos: {error}"));
+        fatal(&format!("Event loop error: {error}"));
     }
 }

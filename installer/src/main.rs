@@ -1,15 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Instalador de Núcleo para Windows.
+//! Núcleo installer for Windows.
 //!
-//! Instala la app para el usuario actual (sin permisos de administrador):
-//! - Copia `nucleo.exe` y `WebView2Loader.dll` en `%LOCALAPPDATA%\Programs\Nucleo`.
-//! - Crea accesos directos en el Escritorio y en el menú Inicio.
-//! - Deja un desinstalador (`Desinstalar.cmd`) y una entrada en Aplicaciones instaladas.
-//! - Comprueba que WebView2 Runtime esté disponible.
-//! - Abre Núcleo al terminar.
+//! Installs the app for the current user (no administrator rights):
+//! - Copies `nucleo.exe` and `WebView2Loader.dll` into `%LOCALAPPDATA%\Programs\Nucleo`.
+//! - Creates shortcuts on the Desktop and in the Start Menu.
+//! - Writes an uninstaller (`Uninstall.cmd`) and registers an entry in Installed apps.
+//! - Checks that WebView2 Runtime is available.
+//! - Opens Núcleo when it finishes.
 //!
-//! Opciones: `/S` (silencioso). Variables para pruebas: `NUCLEO_INSTALL_DIR`,
+//! Options: `/S` (silent). Test variables: `NUCLEO_INSTALL_DIR`,
 //! `NUCLEO_SHORTCUT_DIR`, `NUCLEO_NO_SHORTCUTS`, `NUCLEO_NO_LAUNCH`,
 //! `NUCLEO_SILENT`.
 
@@ -20,10 +20,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const APP_NAME: &str = "Núcleo";
-const APP_VERSION: &str = "0.1.0";
+const APP_VERSION: &str = "0.2.0";
 const APP_EXE: &str = "nucleo.exe";
 const LOADER_DLL: &str = "WebView2Loader.dll";
-const UNINSTALL_CMD: &str = "Desinstalar.cmd";
+const UNINSTALL_CMD: &str = "Uninstall.cmd";
+const LEGACY_UNINSTALL_CMD: &str = "Desinstalar.cmd";
 const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Nucleo";
 const WEBVIEW2_URL: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
 
@@ -170,7 +171,7 @@ fn run_powershell(script: &str) -> Result<(), String> {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|error| format!("No se pudo ejecutar PowerShell: {error}"))?;
+        .map_err(|error| format!("Could not run PowerShell: {error}"))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -188,7 +189,7 @@ fn create_shortcuts(exe: &Path, dir: &Path, custom_dir: Option<&Path>) -> Result
         Some(custom) => {
             let custom_s = ps_quote(&custom.to_string_lossy());
             format!(
-                "@((Join-Path {custom_s} 'Nucleo.lnk'), (Join-Path {custom_s} 'Nucleo (menu Inicio).lnk'))"
+                "@((Join-Path {custom_s} 'Nucleo.lnk'), (Join-Path {custom_s} 'Nucleo (Start Menu).lnk'))"
             )
         }
         None => "@((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Núcleo.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'Núcleo.lnk'))".to_string(),
@@ -202,7 +203,7 @@ fn create_shortcuts(exe: &Path, dir: &Path, custom_dir: Option<&Path>) -> Result
            $s = $ws.CreateShortcut($p)\n\
            $s.TargetPath = {exe_s}\n\
            $s.WorkingDirectory = {dir_s}\n\
-           $s.Description = 'Nucleo - navegador web'\n\
+           $s.Description = 'Nucleo - web browser'\n\
            $s.IconLocation = {icon_s}\n\
            $s.Save()\n\
          }}\n"
@@ -210,14 +211,14 @@ fn create_shortcuts(exe: &Path, dir: &Path, custom_dir: Option<&Path>) -> Result
 
     run_powershell(&script).map_err(|error| {
         if error.is_empty() {
-            "No se pudieron crear los accesos directos.".to_string()
+            "Could not create the shortcuts.".to_string()
         } else {
-            format!("No se pudieron crear los accesos directos: {error}")
+            format!("Could not create the shortcuts: {error}")
         }
     })
 }
 
-/// Write `Desinstalar.cmd` into the install folder. It removes the shortcuts,
+/// Write `Uninstall.cmd` into the install folder. It removes the shortcuts,
 /// the uninstall registry entry, the user data and finally the install folder.
 fn write_uninstaller(install_dir: &Path) -> Result<(), String> {
     let script = "$ErrorActionPreference = 'SilentlyContinue'\n\
@@ -238,7 +239,7 @@ fn write_uninstaller(install_dir: &Path) -> Result<(), String> {
          exit /b 0\r\n"
     );
     fs::write(install_dir.join(UNINSTALL_CMD), batch)
-        .map_err(|error| format!("No se pudo crear {UNINSTALL_CMD}: {error}"))
+        .map_err(|error| format!("Could not create {UNINSTALL_CMD}: {error}"))
 }
 
 /// Register Núcleo in "Apps & features" (per-user, no administrator rights).
@@ -270,10 +271,10 @@ fn register_uninstall(install_dir: &Path, exe: &Path) -> Result<(), String> {
         command.args(["/d", value, "/f"]).creation_flags(CREATE_NO_WINDOW);
         let output = command
             .output()
-            .map_err(|error| format!("No se pudo registrar la desinstalación: {error}"))?;
+            .map_err(|error| format!("Could not register the uninstaller: {error}"))?;
         if !output.status.success() {
             return Err(format!(
-                "No se pudo registrar la desinstalación: {}",
+                "Could not register the uninstaller: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
@@ -300,7 +301,7 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
 fn install(options: &Options) -> Result<PathBuf, String> {
     fs::create_dir_all(&options.install_dir).map_err(|error| {
         format!(
-            "No se pudo crear la carpeta {}: {error}",
+            "Could not create the folder {}: {error}",
             options.install_dir.display()
         )
     })?;
@@ -310,19 +311,22 @@ fn install(options: &Options) -> Result<PathBuf, String> {
 
     write_atomic(&exe, NUCLEO_EXE).map_err(|error| {
         format!(
-            "No se pudo copiar {APP_EXE} en {}: {error}\n\nSi Núcleo está abierto, ciérralo y vuelve a intentarlo.",
+            "Could not copy {APP_EXE} to {}: {error}\n\nIf Núcleo is open, close it and try again.",
             options.install_dir.display()
         )
     })?;
     write_atomic(&dll, WEBVIEW2_LOADER)
-        .map_err(|error| format!("No se pudo copiar {LOADER_DLL}: {error}"))?;
+        .map_err(|error| format!("Could not copy {LOADER_DLL}: {error}"))?;
+
+    // Clean up the old Spanish uninstaller left by version 0.1.0.
+    let _ = fs::remove_file(options.install_dir.join(LEGACY_UNINSTALL_CMD));
 
     write_uninstaller(&options.install_dir)?;
 
     if !options.skip_shortcuts {
         if let Some(custom) = options.shortcut_dir.as_deref() {
             fs::create_dir_all(custom)
-                .map_err(|error| format!("No se pudo crear la carpeta de accesos directos: {error}"))?;
+                .map_err(|error| format!("Could not create the shortcuts folder: {error}"))?;
         }
         create_shortcuts(&exe, &options.install_dir, options.shortcut_dir.as_deref())?;
     }
@@ -337,7 +341,7 @@ fn main() {
 
     if !options.silent {
         let text = format!(
-            "¿Instalar {APP_NAME} para este usuario?\n\nSe copiará en:\n{}\n\nSe crearán accesos directos en el Escritorio y en el menú Inicio.\nNo hacen falta permisos de administrador.",
+            "Install {APP_NAME} for this user?\n\nIt will be copied to:\n{}\n\nDesktop and Start Menu shortcuts will be created.\nNo administrator rights are needed.",
             options.install_dir.display()
         );
         if message_box(&text, MB_YESNO | MB_ICONQUESTION) != IDYES {
@@ -350,7 +354,7 @@ fn main() {
         Err(error) => {
             if !options.silent {
                 message_box(
-                    &format!("No se pudo instalar {APP_NAME}.\n\n{error}"),
+                    &format!("Could not install {APP_NAME}.\n\n{error}"),
                     MB_OK | MB_ICONERROR,
                 );
             }
@@ -361,7 +365,7 @@ fn main() {
     if !webview2_installed() {
         if !options.silent {
             let text = format!(
-                "{APP_NAME} se instaló, pero necesita Microsoft Edge WebView2 Runtime para mostrar páginas web.\n\nWindows 11 ya lo incluye. En Windows 10 se descarga gratis aquí:\n{WEBVIEW2_URL}\n\n¿Quieres abrir esa página ahora?"
+                "{APP_NAME} is installed, but it needs Microsoft Edge WebView2 Runtime to show web pages.\n\nWindows 11 already includes it. On Windows 10 you can download it for free here:\n{WEBVIEW2_URL}\n\nOpen that page now?"
             );
             if message_box(&text, MB_YESNO | MB_ICONWARNING) == IDYES {
                 let _ = Command::new("cmd")
@@ -375,7 +379,7 @@ fn main() {
 
     if !options.silent {
         let text = format!(
-            "{APP_NAME} se instaló correctamente.\n\nYa puedes abrirlo desde el acceso directo del Escritorio o del menú Inicio.\n\nInstalado en:\n{}",
+            "{APP_NAME} was installed successfully.\n\nYou can open it from the Desktop or Start Menu shortcut.\n\nInstalled to:\n{}",
             options.install_dir.display()
         );
         message_box(&text, MB_OK | MB_ICONINFORMATION);
@@ -385,7 +389,7 @@ fn main() {
         if let Err(error) = Command::new(&exe).current_dir(&options.install_dir).spawn() {
             if !options.silent {
                 message_box(
-                    &format!("{APP_NAME} se instaló, pero no se pudo abrir: {error}"),
+                    &format!("{APP_NAME} was installed, but it could not be opened: {error}"),
                     MB_OK | MB_ICONERROR,
                 );
             }

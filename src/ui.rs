@@ -12,6 +12,7 @@ use url::Url;
 
 use crate::browser::{BASE_CHROME_HEIGHT, Browser, ENGINE_ROW_HEIGHT, Tab};
 use crate::engines::EngineId;
+use crate::pages::InternalPage;
 
 // ── Palette ──────────────────────────────────────────────────────────────────
 
@@ -34,6 +35,7 @@ const C_GREEN: Color32 = Color32::from_rgb(62, 207, 142);
 const TAB_BAR_H: f32 = 42.0;
 const NAV_BAR_H: f32 = 56.0;
 const CARD_GAP: f32 = 10.0;
+const MENU_PANEL_WIDTH: f32 = 300.0;
 
 // ── Actions emitted by the UI ────────────────────────────────────────────────
 
@@ -49,6 +51,7 @@ pub enum UiAction {
     Stop,
     Home,
     SelectEngine(EngineId),
+    OpenInternal(InternalPage),
     FocusContent,
     FocusOmnibox,
 }
@@ -59,6 +62,7 @@ pub struct UiState {
     pub omnibox: String,
     pub editing: bool,
     pub engine_menu_open: bool,
+    pub menu_open: bool,
     pub(crate) focus_request: bool,
     pub(crate) select_all: bool,
     last_tab_id: Option<u64>,
@@ -70,6 +74,7 @@ impl UiState {
             omnibox: String::new(),
             editing: false,
             engine_menu_open: false,
+            menu_open: false,
             focus_request: false,
             select_all: false,
             last_tab_id: None,
@@ -85,6 +90,22 @@ impl UiState {
             }
     }
 
+    /// Close the inline engine picker and the side menu.
+    pub fn close_overlays(&mut self) {
+        self.engine_menu_open = false;
+        self.menu_open = false;
+    }
+
+    /// Width of the right-hand menu panel when it is open; the WebView is
+    /// narrowed so the egui-drawn panel stays visible next to the page.
+    pub fn side_panel_width(&self) -> f32 {
+        if self.menu_open {
+            MENU_PANEL_WIDTH
+        } else {
+            0.0
+        }
+    }
+
     /// Sync the address bar with the active tab unless the user is typing.
     pub fn prepare(&mut self, browser: &Browser) {
         let active_id = browser.active_id();
@@ -93,6 +114,7 @@ impl UiState {
             self.last_tab_id = active_id;
             self.editing = false;
             self.engine_menu_open = false;
+            self.menu_open = false;
             self.omnibox = url;
             self.focus_request = false;
             self.select_all = false;
@@ -109,6 +131,7 @@ impl UiState {
         self.focus_request = true;
         self.select_all = false;
         self.engine_menu_open = false;
+        self.menu_open = false;
     }
 
     /// Ctrl+L or clicking the address bar: show the current URL, selected.
@@ -119,6 +142,7 @@ impl UiState {
         self.focus_request = true;
         self.select_all = true;
         self.engine_menu_open = false;
+        self.menu_open = false;
     }
 
     /// Drop editing state and copy the active URL into the address bar.
@@ -128,9 +152,14 @@ impl UiState {
         self.omnibox = browser.active_display_url();
         self.focus_request = false;
         self.select_all = false;
+        self.menu_open = false;
     }
 
     pub fn on_blur_from_page(&mut self, browser: &Browser) {
+        // Do not close the menu here: clicking the menu button blurs the
+        // WebView, so closing on blur would make the menu impossible to open
+        // while the page has keyboard focus. Esc, the X button and the other
+        // chrome controls close it instead.
         if self.editing {
             self.editing = false;
             self.omnibox = browser.active_display_url();
@@ -141,6 +170,7 @@ impl UiState {
 
     pub fn on_engine_changed(&mut self, browser: &Browser, from_page: bool) {
         self.engine_menu_open = false;
+        self.menu_open = false;
         self.last_tab_id = browser.active_id();
         if from_page {
             self.editing = false;
@@ -239,20 +269,24 @@ impl UiState {
         let mut actions: Vec<UiAction> = Vec::new();
         let omni_id = Id::unique("nucleo_omnibox");
         let engine = browser.engine;
+        let lang = browser.language;
         let accent = accent_color(engine);
 
         // Global keyboard shortcuts (active while the Rust chrome has focus).
         let ctrl = Modifiers::COMMAND;
-        let (k_new, k_close, k_bar, k_reload, k_back, k_forward) = ctx.input_mut(|i| {
-            (
-                i.consume_key(ctrl, Key::T),
-                i.consume_key(ctrl, Key::W),
-                i.consume_key(ctrl, Key::L),
-                i.consume_key(ctrl, Key::R) || i.consume_key(Modifiers::NONE, Key::F5),
-                i.consume_key(Modifiers::ALT, Key::ArrowLeft),
-                i.consume_key(Modifiers::ALT, Key::ArrowRight),
-            )
-        });
+        let (k_new, k_close, k_bar, k_reload, k_back, k_forward, k_history, k_downloads) =
+            ctx.input_mut(|i| {
+                (
+                    i.consume_key(ctrl, Key::T),
+                    i.consume_key(ctrl, Key::W),
+                    i.consume_key(ctrl, Key::L),
+                    i.consume_key(ctrl, Key::R) || i.consume_key(Modifiers::NONE, Key::F5),
+                    i.consume_key(Modifiers::ALT, Key::ArrowLeft),
+                    i.consume_key(Modifiers::ALT, Key::ArrowRight),
+                    i.consume_key(ctrl, Key::H),
+                    i.consume_key(ctrl, Key::J),
+                )
+            });
         if k_bar {
             self.focus_omnibox(browser);
             actions.push(UiAction::FocusOmnibox);
@@ -272,11 +306,20 @@ impl UiState {
         if k_forward {
             actions.push(UiAction::Forward);
         }
+        if k_history {
+            self.menu_open = false;
+            actions.push(UiAction::OpenInternal(InternalPage::History));
+        }
+        if k_downloads {
+            self.menu_open = false;
+            actions.push(UiAction::OpenInternal(InternalPage::Downloads));
+        }
 
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
-        if escape && (self.engine_menu_open || self.editing) {
+        if escape && (self.engine_menu_open || self.editing || self.menu_open) {
             let was_editing = self.editing;
             self.engine_menu_open = false;
+            self.menu_open = false;
             if was_editing {
                 self.editing = false;
                 self.omnibox = browser.active_display_url();
@@ -323,6 +366,7 @@ impl UiState {
         );
         if brand_resp.clicked() {
             self.engine_menu_open = false;
+            self.menu_open = false;
             actions.push(UiAction::Home);
         }
 
@@ -447,7 +491,7 @@ impl UiState {
                 let title_right = x + tab_w - if show_close { 31.0 } else { 12.0 };
                 let title_width = (title_right - title_left).max(8.0);
                 let title_text = if tab.title.trim().is_empty() {
-                    "Nueva pestaña"
+                    lang.new_tab()
                 } else {
                     tab.title.as_str()
                 };
@@ -489,6 +533,8 @@ impl UiState {
             1.8,
         );
         if plus_resp.clicked() {
+            self.engine_menu_open = false;
+            self.menu_open = false;
             actions.push(UiAction::NewTab);
         }
 
@@ -529,15 +575,17 @@ impl UiState {
             draw_icon(&painter, rect.center(), 18.0, icon, color, 1.85);
             if enabled && resp.clicked() {
                 self.engine_menu_open = false;
+                self.menu_open = false;
                 actions.push(action);
             }
         }
 
         // ── Address bar ──────────────────────────────────────────────────────
+        let menu_btn_rect = r(w - 46.0, 52.0, 36.0, 36.0);
         let engine_label = engine.name();
         let label_w = measure(&painter, engine_label, semibold(13.0));
         let pill_w = 12.0 + 16.0 + 7.0 + label_w + 6.0 + 9.0 + 11.0;
-        let pill_rect = r(w - 12.0 - pill_w, 52.0, pill_w, 36.0);
+        let pill_rect = r(w - 52.0 - pill_w, 52.0, pill_w, 36.0);
         let bar_x = 166.0;
         let bar_right = (pill_rect.min.x - origin.x - 10.0).max(bar_x + 120.0);
         let bar_rect = r(bar_x, 52.0, bar_right - bar_x, 36.0);
@@ -583,9 +631,9 @@ impl UiState {
 
         // Left glyph: search on the start page, lock on HTTPS, globe otherwise.
         let icon_center = pos2(bar_rect.min.x + 20.0, bar_rect.center().y);
-        let is_start = active_tab.map(|tab| tab.is_start).unwrap_or(true);
+        let is_start = active_tab.map(|tab| tab.is_start()).unwrap_or(true);
         let is_https = active_tab
-            .map(|tab| !tab.is_start && tab.url.starts_with("https://"))
+            .map(|tab| !tab.is_start() && tab.url.starts_with("https://"))
             .unwrap_or(false);
         if is_start {
             draw_icon(&painter, icon_center, 16.5, Icon::Search, C_DIM, 1.8);
@@ -611,7 +659,7 @@ impl UiState {
         let enter_before = ctx.input(|i| i.key_pressed(Key::Enter));
         let had_omni_focus = ctx.memory(|m| m.has_focus(omni_id));
 
-        let placeholder = engine.placeholder();
+        let placeholder = engine.placeholder(lang);
         let widget = TextEdit::singleline(&mut self.omnibox)
             .id(omni_id)
             .frame(Frame::NONE)
@@ -635,6 +683,7 @@ impl UiState {
             // First click on the address bar: enter edit mode and select all.
             self.editing = true;
             self.engine_menu_open = false;
+            self.menu_open = false;
             want_focus = true;
             want_select_all = clicked_bar || clicked_text;
         } else if clicked_bar && !clicked_text {
@@ -725,6 +774,7 @@ impl UiState {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
         if pill_resp.clicked() {
+            self.menu_open = false;
             self.engine_menu_open = !self.engine_menu_open;
             ctx.request_repaint();
             // The Rust chrome (not WebView2) must own the keyboard so Esc and
@@ -733,6 +783,52 @@ impl UiState {
             if !self.engine_menu_open && !self.editing {
                 actions.push(UiAction::FocusContent);
             }
+        }
+
+        // ── Menu button ──────────────────────────────────────────────────────
+        let menu_resp = ui.interact(
+            menu_btn_rect,
+            ui.scope_id().with("menu-button"),
+            Sense::click(),
+        );
+        let menu_hover = menu_resp.hovered();
+        if self.menu_open {
+            painter.rect_filled(menu_btn_rect, CornerRadius::same(11), blend(C_NAV, C_RUST, 0.22));
+            painter.rect_stroke(
+                menu_btn_rect,
+                CornerRadius::same(11),
+                Stroke::new(1.0, blend(C_NAV, C_RUST, 0.75)),
+                StrokeKind::Inside,
+            );
+        } else if menu_hover {
+            painter.rect_filled(menu_btn_rect, CornerRadius::same(11), C_HOVER);
+        }
+        draw_icon(
+            &painter,
+            menu_btn_rect.center(),
+            18.0,
+            if self.menu_open { Icon::Close } else { Icon::Menu },
+            if self.menu_open || menu_hover { C_TEXT } else { C_DIM },
+            1.8,
+        );
+        if menu_hover {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if menu_resp.clicked() {
+            self.menu_open = !self.menu_open;
+            self.engine_menu_open = false;
+            if self.menu_open {
+                self.editing = false;
+                self.omnibox = browser.active_display_url();
+                self.focus_request = false;
+                self.select_all = false;
+                ctx.memory_mut(|m| m.surrender_focus(omni_id));
+                // Give the keyboard to the native chrome so Esc closes the menu.
+                actions.push(UiAction::FocusOmnibox);
+            } else {
+                actions.push(UiAction::FocusContent);
+            }
+            ctx.request_repaint();
         }
 
         // ── Inline engine picker ─────────────────────────────────────────────
@@ -755,14 +851,14 @@ impl UiState {
                 painter.text(
                     origin + vec2(26.0, BASE_CHROME_HEIGHT + 25.0),
                     Align2::LEFT_CENTER,
-                    "MOTOR DE BÚSQUEDA",
+                    lang.engine_picker_title(),
                     semibold(10.5),
                     C_FAINT,
                 );
                 painter.text(
                     origin + vec2(26.0, BASE_CHROME_HEIGHT + 43.0),
                     Align2::LEFT_CENTER,
-                    "Se usa en la barra y en la página de inicio.",
+                    lang.engine_picker_hint(),
                     font(12.5),
                     C_DIM,
                 );
@@ -815,7 +911,7 @@ impl UiState {
                 painter.text(
                     pos2(card_rect.min.x + 48.0, card_rect.center().y + 9.0),
                     Align2::LEFT_CENTER,
-                    option.tagline(),
+                    option.tagline(lang),
                     font(11.5),
                     C_DIM,
                 );
@@ -842,6 +938,132 @@ impl UiState {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
             }
+        }
+
+        // ── Menu panel ───────────────────────────────────────────────────────
+        if self.menu_open {
+            let panel_x = w - MENU_PANEL_WIDTH;
+            let top = BASE_CHROME_HEIGHT;
+            painter.rect_filled(
+                r(panel_x, top, MENU_PANEL_WIDTH, (h - top).max(0.0)),
+                0.0,
+                C_PANEL,
+            );
+            painter.line_segment(
+                [
+                    origin + vec2(panel_x + 0.5, top),
+                    origin + vec2(panel_x + 0.5, h),
+                ],
+                Stroke::new(1.0, C_BORDER),
+            );
+
+            let pad = 12.0;
+            let mut y = top + 14.0;
+            let items: [(Icon, &str, Option<&str>, UiAction); 4] = [
+                (Icon::Plus, lang.new_tab(), Some("Ctrl+T"), UiAction::NewTab),
+                (
+                    Icon::History,
+                    lang.history(),
+                    Some("Ctrl+H"),
+                    UiAction::OpenInternal(InternalPage::History),
+                ),
+                (
+                    Icon::Download,
+                    lang.downloads(),
+                    Some("Ctrl+J"),
+                    UiAction::OpenInternal(InternalPage::Downloads),
+                ),
+                (
+                    Icon::Settings,
+                    lang.settings(),
+                    None,
+                    UiAction::OpenInternal(InternalPage::Settings),
+                ),
+            ];
+            for (icon, label, shortcut, action) in items {
+                let item_rect = r(panel_x + pad, y, MENU_PANEL_WIDTH - pad * 2.0, 42.0);
+                let resp = ui.interact(
+                    item_rect,
+                    ui.scope_id().with(("menu-item", label)),
+                    Sense::click(),
+                );
+                let hovered = resp.hovered();
+                if hovered {
+                    painter.rect_filled(item_rect, CornerRadius::same(10), C_HOVER);
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let text_color = if hovered {
+                    C_TEXT
+                } else {
+                    Color32::from_rgb(222, 230, 241)
+                };
+                draw_icon(
+                    &painter,
+                    pos2(item_rect.min.x + 22.0, item_rect.center().y),
+                    16.5,
+                    icon,
+                    if hovered { C_TEXT } else { C_DIM },
+                    1.7,
+                );
+                painter.text(
+                    pos2(item_rect.min.x + 42.0, item_rect.center().y - 0.5),
+                    Align2::LEFT_CENTER,
+                    label,
+                    if hovered { semibold(13.5) } else { font(13.5) },
+                    text_color,
+                );
+                if let Some(shortcut) = shortcut {
+                    painter.text(
+                        pos2(item_rect.max.x - 10.0, item_rect.center().y - 0.5),
+                        Align2::RIGHT_CENTER,
+                        shortcut,
+                        font(11.5),
+                        C_FAINT,
+                    );
+                }
+                if resp.clicked() {
+                    self.menu_open = false;
+                    ctx.request_repaint();
+                    actions.push(action);
+                }
+                y += 46.0;
+            }
+            y += 6.0;
+            painter.line_segment(
+                [
+                    origin + vec2(panel_x + pad, y),
+                    origin + vec2(w - pad, y),
+                ],
+                Stroke::new(1.0, C_BORDER_SOFT),
+            );
+            y += 14.0;
+
+            // Ad blocker status: informational, not a setting.
+            let status_rect = r(panel_x + pad, y, MENU_PANEL_WIDTH - pad * 2.0, 56.0);
+            painter.rect_filled(status_rect, CornerRadius::same(12), C_CARD);
+            painter.rect_stroke(
+                status_rect,
+                CornerRadius::same(12),
+                Stroke::new(1.0, C_BORDER_SOFT),
+                StrokeKind::Inside,
+            );
+            let shield_center = pos2(status_rect.min.x + 24.0, status_rect.center().y);
+            painter.circle_filled(shield_center, 14.0, with_alpha(C_GREEN, 34));
+            draw_icon(&painter, shield_center, 15.0, Icon::Shield, C_GREEN, 1.6);
+            painter.text(
+                pos2(status_rect.min.x + 46.0, status_rect.center().y - 8.0),
+                Align2::LEFT_CENTER,
+                lang.ad_blocker(),
+                semibold(12.5),
+                C_TEXT,
+            );
+            painter.text(
+                pos2(status_rect.min.x + 46.0, status_rect.center().y + 8.0),
+                Align2::LEFT_CENTER,
+                lang.adblock_status(browser.blocked_count()),
+                font(11.5),
+                C_DIM,
+            );
         }
 
         // ── Loading bar ──────────────────────────────────────────────────────
@@ -948,7 +1170,7 @@ fn host_of(url: &str) -> String {
 }
 
 fn tab_accent(tab: &Tab) -> Color32 {
-    if tab.is_start {
+    if tab.is_start() {
         return C_RUST;
     }
     let host = host_of(&tab.url);
@@ -959,7 +1181,7 @@ fn tab_accent(tab: &Tab) -> Color32 {
 }
 
 fn favicon_initial(tab: &Tab) -> String {
-    if tab.is_start {
+    if tab.is_start() {
         return "N".to_string();
     }
     host_of(&tab.url)
@@ -984,6 +1206,11 @@ enum Icon {
     Lock,
     Globe,
     Check,
+    Menu,
+    History,
+    Download,
+    Settings,
+    Shield,
 }
 
 fn draw_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Color32, width: f32) {
@@ -1107,6 +1334,60 @@ fn draw_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Colo
             painter.add(Shape::line(
                 vec![pt(-0.55, 0.02), pt(-0.12, 0.46), pt(0.62, -0.46)],
                 Stroke::new(width.max(1.8), color),
+            ));
+        }
+        Icon::Menu => {
+            for dy in [-0.52, 0.0, 0.52] {
+                painter.line_segment([pt(-0.72, dy), pt(0.72, dy)], stroke);
+            }
+        }
+        Icon::History => {
+            painter.circle_stroke(center, 0.72 * s, stroke);
+            painter.add(Shape::line(
+                vec![pt(0.0, -0.40), pt(0.0, 0.04), pt(0.36, 0.24)],
+                stroke,
+            ));
+        }
+        Icon::Download => {
+            painter.line_segment([pt(0.0, -0.76), pt(0.0, 0.30)], stroke);
+            painter.add(Shape::line(
+                vec![pt(-0.46, -0.14), pt(0.0, 0.32), pt(0.46, -0.14)],
+                stroke,
+            ));
+            painter.line_segment([pt(-0.66, 0.74), pt(0.66, 0.74)], stroke);
+        }
+        Icon::Settings => {
+            painter.circle_stroke(center, 0.32 * s, stroke);
+            for index in 0..8 {
+                let angle = std::f32::consts::TAU * (index as f32 / 8.0);
+                let inner = 0.50 * s;
+                let outer = 0.80 * s;
+                painter.line_segment(
+                    [
+                        pos2(center.x + angle.cos() * inner, center.y + angle.sin() * inner),
+                        pos2(center.x + angle.cos() * outer, center.y + angle.sin() * outer),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Icon::Shield => {
+            painter.add(Shape::closed_line(
+                vec![
+                    pt(0.0, -0.82),
+                    pt(0.68, -0.52),
+                    pt(0.68, 0.02),
+                    pt(0.48, 0.44),
+                    pt(0.0, 0.84),
+                    pt(-0.48, 0.44),
+                    pt(-0.68, 0.02),
+                    pt(-0.68, -0.52),
+                ],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![pt(-0.28, 0.02), pt(-0.06, 0.24), pt(0.32, -0.18)],
+                stroke,
             ));
         }
     }

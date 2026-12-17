@@ -1,8 +1,8 @@
 [package]
 name = "nucleo"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Núcleo: un navegador ligero escrito en Rust con los motores Tor y Chrononium"
+description = "Núcleo: a lightweight browser written in Rust with native ad blocking, history, downloads, app shortcuts and Tor and Chrononium search engines"
 license = "MIT"
 
 [dependencies]
@@ -12,6 +12,14 @@ glow = "0.17.0"
 glutin = "0.32.3"
 glutin-winit = "0.5.0"
 url = "2.5.9"
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
 winit = "0.30.13"
 wry = { version = "0.58.2", default-features = false }
 

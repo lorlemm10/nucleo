@@ -1,10 +1,20 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::UserEvent;
+use crate::adblock;
+use crate::config::{self, Config};
+use crate::downloads::{self, DownloadState, Downloads};
 use crate::engines::{EngineId, Target, clean_title, host_title, resolve_target};
+use crate::history::{History, is_web_url, now_unix};
+use crate::i18n::Language;
+use crate::pages::{self, InternalPage};
 use crate::start_page::start_page_html;
 
 /// Base height of the Rust-drawn browser chrome (tab strip + navigation bar).
@@ -21,7 +31,7 @@ const INIT_SCRIPT: &str = r#"
     window.addEventListener('keydown', function (event) {
       if (!event.ctrlKey || event.altKey || event.metaKey) return;
       var key = (event.key || '').toLowerCase();
-      if (key === 't' || key === 'l' || key === 'w' || key === 'r') {
+      if (key === 't' || key === 'l' || key === 'w' || key === 'r' || key === 'h' || key === 'j') {
         event.preventDefault();
         try { window.ipc.postMessage('shortcut:' + key); } catch (_) {}
       }
@@ -33,36 +43,98 @@ const INIT_SCRIPT: &str = r#"
 })();
 "#;
 
+/// What a tab shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabKind {
+    Start,
+    History,
+    Downloads,
+    Settings,
+    Web,
+}
+
+impl TabKind {
+    pub fn internal(self) -> Option<InternalPage> {
+        match self {
+            TabKind::History => Some(InternalPage::History),
+            TabKind::Downloads => Some(InternalPage::Downloads),
+            TabKind::Settings => Some(InternalPage::Settings),
+            TabKind::Start | TabKind::Web => None,
+        }
+    }
+
+    pub fn is_start(self) -> bool {
+        matches!(self, TabKind::Start)
+    }
+
+    pub fn is_internal(self) -> bool {
+        !matches!(self, TabKind::Web)
+    }
+
+    pub fn display_url(self) -> Option<&'static str> {
+        self.internal().map(InternalPage::url)
+    }
+}
+
+/// Content for a new tab.
+pub enum NewTabContent {
+    Start,
+    Url(String),
+    Internal(InternalPage),
+}
+
 /// Events sent from WebView2 callbacks back to the winit event loop.
 #[derive(Clone, Debug)]
 pub enum BrowserEvent {
     Navigation { tab: u64, url: String },
     LoadFinished { tab: u64, url: String },
-    StartLoaded { tab: u64 },
+    /// A local page (start, history, downloads or settings) finished loading.
+    LocalLoaded { tab: u64 },
     Title { tab: u64, title: String },
     NewWindow { url: String },
     Shortcut { tab: u64, key: String },
     BlurChrome { tab: u64 },
     SelectEngine { engine: EngineId },
+    SetLanguage { language: Language },
+    OpenUrl { url: String },
+    HistoryDelete { url: String },
+    HistoryClear,
+    DownloadOpen { id: u64 },
+    DownloadShow { id: u64 },
+    DownloadRemove { id: u64 },
+    DownloadsClear,
+    DownloadStarted { url: String, path: PathBuf },
+    DownloadFinished { url: String, path: Option<PathBuf>, success: bool },
 }
 
 pub struct Tab {
     pub id: u64,
     pub title: String,
     pub url: String,
-    pub is_start: bool,
+    pub kind: TabKind,
     pub loading: bool,
     pub can_back: bool,
     pub can_forward: bool,
     pub webview: WebView,
 }
 
+impl Tab {
+    pub fn is_start(&self) -> bool {
+        self.kind.is_start()
+    }
+}
+
 pub struct Browser {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub engine: EngineId,
+    pub language: Language,
+    history: History,
+    downloads: Downloads,
+    blocked: Arc<AtomicU64>,
     next_id: u64,
     chrome_height: f32,
+    right_inset: f32,
     last_rect: Option<Rect>,
     /// Kept alive for as long as the tabs exist; owns WebView2's user data folder.
     web_context: WebContext,
@@ -71,21 +143,26 @@ pub struct Browser {
 impl Browser {
     pub fn new(
         window: &Window,
-        engine: EngineId,
+        config: Config,
         proxy: EventLoopProxy<UserEvent>,
     ) -> Result<Self, String> {
-        let data_dir = crate::config::webview_data_dir();
+        let data_dir = config::webview_data_dir();
         let _ = std::fs::create_dir_all(&data_dir);
         let mut browser = Self {
             tabs: Vec::new(),
             active: 0,
-            engine,
+            engine: config.engine,
+            language: config.language,
+            history: History::load(),
+            downloads: Downloads::load(),
+            blocked: Arc::new(AtomicU64::new(0)),
             next_id: 1,
             chrome_height: BASE_CHROME_HEIGHT,
+            right_inset: 0.0,
             last_rect: None,
             web_context: WebContext::new(Some(data_dir)),
         };
-        browser.create_tab(window, None, &proxy, false)?;
+        browser.create_tab(window, NewTabContent::Start, &proxy, false)?;
         Ok(browser)
     }
 
@@ -99,10 +176,14 @@ impl Browser {
 
     /// Text that belongs in the address bar for the active tab.
     pub fn active_display_url(&self) -> String {
-        self.active_tab()
-            .filter(|tab| !tab.is_start)
-            .map(|tab| tab.url.clone())
-            .unwrap_or_default()
+        match self.active_tab() {
+            None => String::new(),
+            Some(tab) => match tab.kind {
+                TabKind::Start => String::new(),
+                TabKind::Web => tab.url.clone(),
+                kind => kind.display_url().unwrap_or_default().to_string(),
+            },
+        }
     }
 
     pub fn window_title(&self) -> String {
@@ -110,26 +191,35 @@ impl Browser {
             .active_tab()
             .map(|tab| tab.title.trim())
             .filter(|title| !title.is_empty())
-            .unwrap_or("Nueva pestaña");
+            .unwrap_or(self.language.new_tab());
         format!("{page} — Núcleo")
     }
 
-    fn rect_for(window: &Window, chrome_height: f32) -> Rect {
+    /// Number of requests blocked by the native ad blocker in this session.
+    pub fn blocked_count(&self) -> u64 {
+        self.blocked.load(Ordering::Relaxed)
+    }
+
+    fn rect_for(window: &Window, chrome_height: f32, right_inset: f32) -> Rect {
         let scale = window.scale_factor() as f64;
         let size = window.inner_size();
         let width = (size.width as f64 / scale).max(1.0);
         let height = (size.height as f64 / scale).max(1.0);
         let top = chrome_height as f64;
+        let visible_width = (width - right_inset as f64).max(1.0);
         Rect {
             position: LogicalPosition::new(0.0, top).into(),
-            size: LogicalSize::new(width, (height - top).max(1.0)).into(),
+            size: LogicalSize::new(visible_width, (height - top).max(1.0)).into(),
         }
     }
 
-    /// Keep every WebView under the Rust chrome and above the bottom edge.
-    pub fn sync_layout(&mut self, window: &Window, chrome_height: f32) {
+    /// Keep every WebView under the Rust chrome, left of the menu panel (when
+    /// it is open, the panel occupies a strip on the right) and above the
+    /// bottom edge.
+    pub fn sync_layout(&mut self, window: &Window, chrome_height: f32, right_inset: f32) {
         self.chrome_height = chrome_height;
-        let rect = Self::rect_for(window, chrome_height);
+        self.right_inset = right_inset;
+        let rect = Self::rect_for(window, chrome_height, right_inset);
         if self.last_rect == Some(rect) {
             return;
         }
@@ -139,26 +229,73 @@ impl Browser {
         }
     }
 
+    fn html_for_kind(&self, kind: TabKind) -> String {
+        match kind {
+            TabKind::Start => start_page_html(self.engine, self.language),
+            TabKind::History => pages::history_html(self.language, &self.history),
+            TabKind::Downloads => pages::downloads_html(self.language, &self.downloads),
+            TabKind::Settings => pages::settings_html(self.language),
+            TabKind::Web => String::new(),
+        }
+    }
+
+    /// Reload the local pages of the given kinds with fresh HTML.
+    fn reload_internal(&mut self, kinds: &[TabKind]) {
+        let engine = self.engine;
+        let language = self.language;
+        for tab in &mut self.tabs {
+            if !kinds.contains(&tab.kind) || !tab.kind.is_internal() {
+                continue;
+            }
+            let html = match tab.kind {
+                TabKind::Start => start_page_html(engine, language),
+                TabKind::History => pages::history_html(language, &self.history),
+                TabKind::Downloads => pages::downloads_html(language, &self.downloads),
+                TabKind::Settings => pages::settings_html(language),
+                TabKind::Web => continue,
+            };
+            tab.title = match tab.kind {
+                TabKind::Start => language.new_tab().to_string(),
+                other => other
+                    .internal()
+                    .map(|page| page.title(language).to_string())
+                    .unwrap_or_default(),
+            };
+            tab.url.clear();
+            tab.loading = false;
+            let _ = tab.webview.load_html(&html);
+        }
+    }
+
     fn build_webview(
         window: &Window,
         web_context: &mut WebContext,
         id: u64,
-        engine: EngineId,
         initial_url: Option<&str>,
+        initial_html: Option<&str>,
         bounds: Rect,
         proxy: &EventLoopProxy<UserEvent>,
+        blocked: Arc<AtomicU64>,
     ) -> wry::Result<WebView> {
         let p_nav = proxy.clone();
         let p_load = proxy.clone();
         let p_title = proxy.clone();
         let p_new = proxy.clone();
         let p_ipc = proxy.clone();
+        let p_dl_start = proxy.clone();
+        let p_dl_done = proxy.clone();
+
+        let download_dir = std::env::var_os("NUCLEO_DOWNLOAD_DIR")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+
+        let init_script = format!("{INIT_SCRIPT}\n{}", adblock::cosmetic_script());
 
         let mut builder = WebViewBuilder::new_with_web_context(web_context)
             .with_bounds(bounds)
             .with_user_agent(USER_AGENT)
             .with_focused(false)
-            .with_initialization_script_for_main_only(INIT_SCRIPT, true)
+            .with_initialization_script_for_main_only(init_script, true)
             .with_navigation_handler(move |url| {
                 let _ = p_nav.send_event(UserEvent::Browser(BrowserEvent::Navigation {
                     tab: id,
@@ -171,7 +308,7 @@ impl Browser {
                     PageLoadEvent::Started => return,
                     PageLoadEvent::Finished => {
                         if is_start_url(&url) {
-                            BrowserEvent::StartLoaded { tab: id }
+                            BrowserEvent::LocalLoaded { tab: id }
                         } else {
                             BrowserEvent::LoadFinished { tab: id, url }
                         }
@@ -189,6 +326,24 @@ impl Browser {
                 let _ = p_new.send_event(UserEvent::Browser(BrowserEvent::NewWindow { url }));
                 NewWindowResponse::Deny
             })
+            .with_download_started_handler(move |url, path| {
+                // Save into the configured folder (only used by tests) and
+                // never overwrite an existing file: append " (1)", " (2)"...
+                let target = downloads::default_download_path(path, download_dir.as_deref());
+                *path = target.clone();
+                let _ = p_dl_start.send_event(UserEvent::Browser(BrowserEvent::DownloadStarted {
+                    url,
+                    path: target,
+                }));
+                true
+            })
+            .with_download_completed_handler(move |url, path, success| {
+                let _ = p_dl_done.send_event(UserEvent::Browser(BrowserEvent::DownloadFinished {
+                    url,
+                    path,
+                    success,
+                }));
+            })
             .with_ipc_handler(move |request| {
                 let message = request.body().trim();
                 let event = if message == "blur" {
@@ -200,6 +355,35 @@ impl Browser {
                     })
                 } else if let Some(value) = message.strip_prefix("engine:") {
                     EngineId::from_id(value).map(|engine| BrowserEvent::SelectEngine { engine })
+                } else if let Some(value) = message.strip_prefix("lang:") {
+                    Language::from_id(value).map(|language| BrowserEvent::SetLanguage { language })
+                } else if message == "history-clear" {
+                    Some(BrowserEvent::HistoryClear)
+                } else if let Some(url) = message.strip_prefix("history-delete:") {
+                    Some(BrowserEvent::HistoryDelete {
+                        url: url.to_string(),
+                    })
+                } else if message == "downloads-clear" {
+                    Some(BrowserEvent::DownloadsClear)
+                } else if let Some(value) = message.strip_prefix("download-open:") {
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .map(|id| BrowserEvent::DownloadOpen { id })
+                } else if let Some(value) = message.strip_prefix("download-show:") {
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .map(|id| BrowserEvent::DownloadShow { id })
+                } else if let Some(value) = message.strip_prefix("download-remove:") {
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .map(|id| BrowserEvent::DownloadRemove { id })
+                } else if let Some(url) = message.strip_prefix("open:") {
+                    Some(BrowserEvent::OpenUrl {
+                        url: url.to_string(),
+                    })
                 } else {
                     None
                 };
@@ -210,44 +394,85 @@ impl Browser {
 
         builder = match initial_url {
             Some(url) => builder.with_url(url),
-            None => builder.with_html(start_page_html(engine)),
+            None => builder.with_html(initial_html.unwrap_or("")),
         };
-        builder.build_as_child(window)
+        let webview = builder.build_as_child(window)?;
+        if let Err(error) = adblock::attach(&webview, blocked) {
+            eprintln!("adblock: {error}");
+        }
+        Ok(webview)
     }
 
-    /// Create a tab. `url = None` creates the local start page.
+    /// Create a tab. `NewTabContent::Start` opens the local start page.
     pub fn create_tab(
         &mut self,
         window: &Window,
-        url: Option<String>,
+        content: NewTabContent,
         proxy: &EventLoopProxy<UserEvent>,
         focus_webview: bool,
     ) -> Result<u64, String> {
+        let content = match content {
+            NewTabContent::Url(url) if url.trim().is_empty() => NewTabContent::Start,
+            other => other,
+        };
         let id = self.next_id;
         self.next_id += 1;
-        let bounds = Self::rect_for(window, self.chrome_height);
+        let bounds = Self::rect_for(window, self.chrome_height, self.right_inset);
         self.last_rect = Some(bounds);
 
-        let initial = url.as_deref().map(str::trim).filter(|url| !url.is_empty());
+        let language = self.language;
+        let (kind, title, stored_url, loading, initial_url, initial_html) = match content {
+            NewTabContent::Start => (
+                TabKind::Start,
+                language.new_tab().to_string(),
+                String::new(),
+                false,
+                None,
+                Some(start_page_html(self.engine, language)),
+            ),
+            NewTabContent::Internal(page) => {
+                let kind = match page {
+                    InternalPage::History => TabKind::History,
+                    InternalPage::Downloads => TabKind::Downloads,
+                    InternalPage::Settings => TabKind::Settings,
+                };
+                (
+                    kind,
+                    page.title(language).to_string(),
+                    String::new(),
+                    false,
+                    None,
+                    Some(self.html_for_kind(kind)),
+                )
+            }
+            NewTabContent::Url(url) => {
+                let url = url.trim().to_string();
+                (
+                    TabKind::Web,
+                    host_title(&url, language),
+                    url.clone(),
+                    true,
+                    Some(url),
+                    None,
+                )
+            }
+        };
+
         let webview = Self::build_webview(
             window,
             &mut self.web_context,
             id,
-            self.engine,
-            initial,
+            initial_url.as_deref(),
+            initial_html.as_deref(),
             bounds,
             proxy,
+            self.blocked.clone(),
         )
-            .map_err(|error| format!("No se pudo crear la vista web: {error}"))?;
+        .map_err(|error| format!("Could not create the web view: {error}"))?;
 
         for tab in &self.tabs {
             let _ = tab.webview.set_visible(false);
         }
-
-        let (title, stored_url, is_start, loading) = match initial {
-            Some(url) => (host_title(url), url.to_string(), false, true),
-            None => ("Nueva pestaña".to_string(), String::new(), true, false),
-        };
 
         let _ = webview.set_bounds(bounds);
         let _ = webview.set_visible(true);
@@ -261,7 +486,7 @@ impl Browser {
             id,
             title,
             url: stored_url,
-            is_start,
+            kind,
             loading,
             can_back: false,
             can_forward: false,
@@ -342,26 +567,52 @@ impl Browser {
         }
     }
 
-    /// Navigate the active tab from raw address-bar or start-page text.
+    /// Load an internal page in the active tab.
+    pub fn open_internal_in_active(&mut self, page: InternalPage) {
+        let html = match page {
+            InternalPage::History => pages::history_html(self.language, &self.history),
+            InternalPage::Downloads => pages::downloads_html(self.language, &self.downloads),
+            InternalPage::Settings => pages::settings_html(self.language),
+        };
+        let kind = match page {
+            InternalPage::History => TabKind::History,
+            InternalPage::Downloads => TabKind::Downloads,
+            InternalPage::Settings => TabKind::Settings,
+        };
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.kind = kind;
+            tab.title = page.title(self.language).to_string();
+            tab.url.clear();
+            tab.loading = false;
+            let _ = tab.webview.load_html(&html);
+        }
+    }
+
+    /// Navigate the active tab from raw address-bar or page text.
     pub fn navigate_active(&mut self, input: &str) -> bool {
+        if let Some(page) = InternalPage::from_input(input) {
+            self.open_internal_in_active(page);
+            return true;
+        }
         match resolve_target(input, self.engine) {
             Target::Start => {
                 self.go_home();
                 true
             }
             Target::Url(url) => {
+                let language = self.language;
                 let Some(tab) = self.tabs.get_mut(self.active) else {
                     return false;
                 };
-                let was_fresh = tab.is_start || tab.title.is_empty() || tab.title == "Nueva pestaña";
-                tab.is_start = false;
+                let was_internal = tab.kind.is_internal();
+                tab.kind = TabKind::Web;
                 tab.url = url.clone();
-                if was_fresh {
-                    tab.title = host_title(&url);
+                if was_internal || tab.title.trim().is_empty() {
+                    tab.title = host_title(&url, language);
                 }
                 tab.loading = true;
                 if let Err(error) = tab.webview.load_url(&url) {
-                    eprintln!("No se pudo abrir {url}: {error}");
+                    eprintln!("Could not open {url}: {error}");
                     tab.loading = false;
                     return false;
                 }
@@ -371,21 +622,30 @@ impl Browser {
     }
 
     pub fn go_home(&mut self) {
-        let html = start_page_html(self.engine);
+        let html = start_page_html(self.engine, self.language);
+        let title = self.language.new_tab().to_string();
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.is_start = true;
+            tab.kind = TabKind::Start;
             tab.url.clear();
-            tab.title = "Nueva pestaña".to_string();
+            tab.title = title;
             tab.loading = false;
             let _ = tab.webview.load_html(&html);
         }
     }
 
     pub fn reload_active(&mut self) {
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            if !tab.is_start {
-                tab.loading = true;
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let kind = tab.kind;
+        if kind.is_internal() {
+            let html = self.html_for_kind(kind);
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.loading = false;
+                let _ = tab.webview.load_html(&html);
             }
+        } else if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.loading = true;
             let _ = tab.webview.reload();
         }
     }
@@ -400,7 +660,7 @@ impl Browser {
     pub fn back_active(&mut self) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             let _ = tab.webview.go_back();
-            if !tab.is_start {
+            if !tab.kind.is_internal() {
                 tab.loading = true;
             }
         }
@@ -409,7 +669,7 @@ impl Browser {
     pub fn forward_active(&mut self) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             let _ = tab.webview.go_forward();
-            if !tab.is_start {
+            if !tab.kind.is_internal() {
                 tab.loading = true;
             }
         }
@@ -421,21 +681,26 @@ impl Browser {
             return;
         }
         self.engine = engine;
-        let html = start_page_html(engine);
-        for tab in &mut self.tabs {
-            if tab.is_start {
-                tab.title = "Nueva pestaña".to_string();
-                tab.loading = false;
-                let _ = tab.webview.load_html(&html);
-            }
-        }
+        self.reload_internal(&[TabKind::Start]);
     }
 
-    pub fn mark_start_loaded(&mut self, id: u64) {
+    /// Switch the interface language and refresh every local page.
+    pub fn set_language(&mut self, language: Language) {
+        if self.language == language {
+            return;
+        }
+        self.language = language;
+        self.reload_internal(&[
+            TabKind::Start,
+            TabKind::History,
+            TabKind::Downloads,
+            TabKind::Settings,
+        ]);
+    }
+
+    pub fn mark_local_loaded(&mut self, id: u64) {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
-            tab.is_start = true;
             tab.url.clear();
-            tab.title = "Nueva pestaña".to_string();
             tab.loading = false;
         }
     }
@@ -444,41 +709,125 @@ impl Browser {
         if is_start_url(url) {
             return;
         }
+        let language = self.language;
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
-            let fresh = tab.is_start || tab.title.is_empty() || tab.title == "Nueva pestaña";
-            tab.is_start = false;
+            let fresh = tab.kind.is_internal() || tab.title.trim().is_empty();
+            tab.kind = TabKind::Web;
             tab.url = url.to_string();
             if fresh {
-                tab.title = host_title(url);
+                tab.title = host_title(url, language);
             }
         }
     }
 
     pub fn mark_loaded(&mut self, id: u64, url: &str) {
         if is_start_url(url) {
-            self.mark_start_loaded(id);
+            self.mark_local_loaded(id);
             return;
         }
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
-            tab.is_start = false;
+        let language = self.language;
+        let record_title = {
+            let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+                return;
+            };
+            let fresh = tab.kind.is_internal() || tab.title.trim().is_empty();
+            tab.kind = TabKind::Web;
             tab.url = url.to_string();
             tab.loading = false;
+            if fresh {
+                tab.title = host_title(url, language);
+            }
+            tab.title.clone()
+        };
+        // Record web visits in history. Re-visits update the timestamp/title.
+        self.history.record(url, &record_title, now_unix());
+        self.reload_internal(&[TabKind::History]);
+    }
+
+    pub fn set_title(&mut self, id: u64, raw_title: &str) {
+        let language = self.language;
+        let title = clean_title(raw_title, language);
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        if self.tabs[index].kind.is_internal() {
+            return;
+        }
+        self.tabs[index].title = title.clone();
+        let url = self.tabs[index].url.clone();
+        if is_web_url(&url) {
+            self.history.update_title(&url, &title);
         }
     }
 
-    pub fn set_title(&mut self, id: u64, title: &str) {
-        let title = clean_title(title);
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
-            return;
-        };
-        if tab.is_start {
-            return;
+    // ── History actions ──────────────────────────────────────────────────────
+    pub fn delete_history(&mut self, url: &str) -> bool {
+        let changed = self.history.remove(url);
+        if changed {
+            self.reload_internal(&[TabKind::History]);
         }
-        tab.title = title;
+        changed
+    }
+
+    pub fn clear_history(&mut self) -> bool {
+        let changed = self.history.clear();
+        if changed {
+            self.reload_internal(&[TabKind::History]);
+        }
+        changed
+    }
+
+    // ── Download actions ─────────────────────────────────────────────────────
+    pub fn download_started(&mut self, url: &str, path: &Path) {
+        self.downloads.start(url, path, now_unix());
+        self.reload_internal(&[TabKind::Downloads]);
+    }
+
+    pub fn download_finished(&mut self, url: &str, path: Option<&Path>, success: bool) {
+        self.downloads.finish(url, path, success, now_unix());
+        self.reload_internal(&[TabKind::Downloads]);
+    }
+
+    pub fn open_download(&self, id: u64) -> Result<(), String> {
+        let entry = self
+            .downloads
+            .get(id)
+            .ok_or_else(|| "Download not found.".to_string())?;
+        if entry.state != DownloadState::Completed {
+            return Err("The download has not finished.".to_string());
+        }
+        downloads::open_file(&entry.path)
+    }
+
+    pub fn show_download(&self, id: u64) -> Result<(), String> {
+        let entry = self
+            .downloads
+            .get(id)
+            .ok_or_else(|| "Download not found.".to_string())?;
+        if entry.state != DownloadState::Completed {
+            return Err("The download has not finished.".to_string());
+        }
+        downloads::show_in_folder(&entry.path)
+    }
+
+    pub fn remove_download(&mut self, id: u64) -> bool {
+        let changed = self.downloads.remove(id);
+        if changed {
+            self.reload_internal(&[TabKind::Downloads]);
+        }
+        changed
+    }
+
+    pub fn clear_downloads(&mut self) -> bool {
+        let changed = self.downloads.clear();
+        if changed {
+            self.reload_internal(&[TabKind::Downloads]);
+        }
+        changed
     }
 }
 
-/// URLs that belong to the local start page.
+/// URLs that belong to local pages loaded with `load_html`.
 ///
 /// `load_html` can surface as `about:blank`, as a `data:` URL, or (on some
 /// platforms) as the synthetic custom-protocol origin.

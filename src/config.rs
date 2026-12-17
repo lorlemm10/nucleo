@@ -1,19 +1,44 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::engines::EngineId;
+use crate::i18n::Language;
 
-fn config_path() -> Option<PathBuf> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub engine: EngineId,
+    pub language: Language,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            engine: EngineId::Tor,
+            language: Language::En,
+        }
+    }
+}
+
+/// Folder that holds Núcleo's own data (config, history, downloads).
+pub fn data_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("NUCLEO_CONFIG_DIR") {
         if !dir.trim().is_empty() {
-            return Some(PathBuf::from(dir).join("config.txt"));
+            return Some(PathBuf::from(dir));
         }
     }
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
-    Some(base.join("Nucleo").join("config.txt"))
+    Some(base.join("Nucleo"))
+}
+
+pub fn data_file(name: &str) -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join(name))
+}
+
+fn config_path() -> Option<PathBuf> {
+    data_file("config.txt")
 }
 
 /// Folder for WebView2's profile (cookies, cache, storage).
@@ -33,31 +58,158 @@ pub fn webview_data_dir() -> PathBuf {
     base.join("Nucleo").join("WebView2")
 }
 
-/// Load the saved search engine. Tor (DuckDuckGo) is the default.
-pub fn load_engine() -> EngineId {
-    config_path()
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|text| {
-            text.lines().find_map(|line| {
-                let (key, value) = line.split_once('=')?;
-                if key.trim().eq_ignore_ascii_case("engine") {
-                    EngineId::from_id(value)
-                } else {
-                    None
+/// Parse `key=value` lines. Unknown keys are ignored so new versions can add
+/// fields without breaking old configuration files.
+pub fn parse(text: &str) -> Config {
+    let mut config = Config::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim().to_ascii_lowercase().as_str() {
+            "engine" => {
+                if let Some(engine) = EngineId::from_id(value) {
+                    config.engine = engine;
                 }
-            })
-        })
-        .unwrap_or(EngineId::Tor)
+            }
+            "language" | "lang" | "idioma" => {
+                if let Some(language) = Language::from_id(value) {
+                    config.language = language;
+                }
+            }
+            _ => {}
+        }
+    }
+    config
 }
 
-/// Save the selected search engine. Errors are ignored: a read-only profile
-/// folder must never stop the browser from working.
-pub fn save_engine(engine: EngineId) {
+pub fn serialize(config: &Config) -> String {
+    format!(
+        "engine={}\nlanguage={}\n",
+        config.engine.id(),
+        config.language.id()
+    )
+}
+
+/// Load the saved configuration. Defaults: Tor (DuckDuckGo) and English.
+pub fn load() -> Config {
+    config_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .map(|text| parse(&text))
+        .unwrap_or_default()
+}
+
+/// Save the configuration. Errors are ignored: a read-only profile folder must
+/// never stop the browser from working.
+pub fn save(config: &Config) {
     let Some(path) = config_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    write_atomic(&path, &serialize(config));
+}
+
+/// Write a UTF-8 file through a temporary file and a rename, so a crash never
+/// leaves a half-written data file behind.
+pub fn write_atomic(path: &Path, contents: &str) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
     }
-    let _ = fs::write(&path, format!("engine={}\n", engine.id()));
+    let mut temporary = path.as_os_str().to_os_string();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    if fs::write(&temporary, contents).is_err() {
+        let _ = fs::remove_file(&temporary);
+        return;
+    }
+    if fs::rename(&temporary, path).is_err() {
+        // Windows can refuse the rename if another program holds the file open.
+        // Fall back to a direct write rather than losing the update.
+        let _ = fs::write(path, contents);
+        let _ = fs::remove_file(&temporary);
+    }
+}
+
+/// Escape a field for the tab-separated data files used for history/downloads.
+pub fn escape_field(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Inverse of [`escape_field`].
+pub fn unescape_field(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_tor_and_english() {
+        assert_eq!(parse(""), Config::default());
+        assert_eq!(parse("").engine, EngineId::Tor);
+        assert_eq!(parse("").language, Language::En);
+    }
+
+    #[test]
+    fn old_config_without_language_keeps_english() {
+        let config = parse("engine=chrononium\n");
+        assert_eq!(config.engine, EngineId::Chrononium);
+        assert_eq!(config.language, Language::En);
+    }
+
+    #[test]
+    fn config_roundtrip() {
+        let config = Config {
+            engine: EngineId::Chrononium,
+            language: Language::Es,
+        };
+        let text = serialize(&config);
+        assert!(text.contains("engine=chrononium"));
+        assert!(text.contains("language=es"));
+        assert_eq!(parse(&text), config);
+    }
+
+    #[test]
+    fn unknown_keys_and_values_are_ignored() {
+        let config = parse("engine=nope\nlanguage=fr\nfuture=1\n");
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn field_escaping_roundtrip() {
+        let original = "Tab\there\nLine\\break\rTitle";
+        assert_eq!(unescape_field(&escape_field(original)), original);
+    }
 }

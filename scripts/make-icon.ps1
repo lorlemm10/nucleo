@@ -1,4 +1,4 @@
-# Genera assets/nucleo.ico (icono de Núcleo) con System.Drawing.
+# Generates assets/nucleo.ico (the Núcleo icon) with System.Drawing.
 # Uso: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icon.ps1
 Add-Type -AssemblyName System.Drawing
 $ErrorActionPreference = 'Stop'
@@ -14,7 +14,7 @@ function New-NucleoBitmap([int]$size) {
     $g.Clear([System.Drawing.Color]::Transparent)
     $s = $size / 64.0
 
-    # Cuadrado naranja con esquinas redondeadas.
+    # Orange square with rounded corners.
     $r = 14.0 * $s
     $d = $r * 2.0
     $rect = New-Object System.Drawing.RectangleF(0, 0, $size, $size)
@@ -29,14 +29,14 @@ function New-NucleoBitmap([int]$size) {
     $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush($rect, $c1, $c2, 55.0)
     $g.FillPath($brush, $path)
 
-    # Brillo superior sutil.
+    # Subtle top shine.
     if ($size -ge 32) {
         $shine = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(70, 255, 255, 255), [float](1.6 * $s))
         $g.DrawLine($shine, [float](10 * $s), [float](3.2 * $s), [float](54 * $s), [float](3.2 * $s))
         $shine.Dispose()
     }
 
-    # Letra N blanca.
+    # White N letter.
     $white = New-Object System.Drawing.Pen([System.Drawing.Color]::White, [float](6.4 * $s))
     $white.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
     $white.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
@@ -85,4 +85,4 @@ for ($i = 0; $i -lt $sizes.Count; $i++) {
 foreach ($png in $pngs) { $bw.Write($png) }
 $bw.Dispose()
 $fs.Dispose()
-Write-Output "Icono generado: $out"
+Write-Output "Icon generated: $out"
