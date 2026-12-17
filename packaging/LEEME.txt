@@ -1,0 +1,35 @@
+NÚCLEO — navegador web para Windows
+===================================
+
+VERSIÓN PORTABLE (no necesita instalación)
+1. Descomprime esta carpeta donde quieras.
+2. Haz doble clic en nucleo.exe.
+3. No separes WebView2Loader.dll de nucleo.exe.
+
+REQUISITOS
+- Windows 10 u 11 de 64 bits.
+- Microsoft Edge WebView2 Runtime. Windows 11 ya lo incluye. En Windows 10 se
+  descarga gratis aquí: https://developer.microsoft.com/microsoft-edge/webview2/
+
+MOTORES DE BÚSQUEDA
+- Tor: usa DuckDuckGo (el buscador de Tor Browser). No usa la red Tor.
+- Chrononium: usa Google (el buscador de Chromium).
+Cambia de motor con la pastilla de arriba a la derecha o desde la página de
+inicio. La elección se recuerda.
+
+ATAJOS
+- Ctrl+L: barra de direcciones
+- Ctrl+T: nueva pestaña
+- Ctrl+W: cerrar pestaña
+- Ctrl+R o F5: recargar
+- Alt+Izquierda / Alt+Derecha: atrás / adelante
+- Esc: cancelar o cerrar el selector de motor
+- /: buscar en la página de inicio
+
+TUS DATOS
+- Motor elegido: %APPDATA%\Nucleo\config.txt
+- Perfil web (caché, cookies): %LOCALAPPDATA%\Nucleo\WebView2
+
+¿PREFIERES INSTALARLO CON ACCESOS DIRECTOS?
+Usa Nucleo-Setup.exe: se instala solo para tu usuario, crea accesos directos
+en el Escritorio y en el menú Inicio, y no pide permisos de administrador.
