@@ -271,6 +271,7 @@ const BASE_CSS: &str = r#"
     border: 1px solid rgba(62, 207, 142, .25); background: rgba(62, 207, 142, .08); color: #a7f3d0;
   }
   .notice.error { border-color: rgba(233, 101, 59, .35); background: rgba(233, 101, 59, .09); color: #ffb4a4; }
+  .notice.warn { border-color: rgba(245, 190, 80, .32); background: rgba(245, 190, 80, .08); color: #ffe2a8; }
   .browserIcon {
     width: 36px; height: 36px; flex: 0 0 36px; border-radius: 10px;
     display: grid; place-items: center; font-weight: 800; font-size: 15px; color: #fff;
@@ -290,6 +291,25 @@ const BASE_CSS: &str = r#"
   .toolbar .btn { flex: 0 0 auto; }
   .row .btn { flex: 0 0 auto; }
   .switch.smallSwitch { margin-top: 0; }
+  .themeRow { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 18px 16px 68px; }
+  .themeOpt {
+    border: 1px solid rgba(255, 255, 255, .1); background: rgba(255, 255, 255, .03); color: #c7d2e2;
+    font: inherit; font-size: 13px; font-weight: 600; padding: 8px 14px; border-radius: 10px; cursor: pointer;
+  }
+  .themeOpt:hover { color: #f2f5fa; background: rgba(255, 255, 255, .06); }
+  .themeOpt.active { color: #fff; background: rgba(var(--accent-rgb), .18); border-color: rgba(var(--accent-rgb), .6); }
+  .themeOpt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .vaultRow {
+    display: flex; align-items: center; gap: 12px; padding: 11px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, .05);
+  }
+  .vaultRow:last-child { border-bottom: 0; }
+  .vaultMain { flex: 1 1 auto; min-width: 0; }
+  .vaultTitle { font-size: 13px; font-weight: 600; color: #e8eef8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vaultSub { margin-top: 2px; font-size: 11.5px; color: #8b9ab0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vaultPass { font-family: Consolas, monospace; font-size: 11.5px; color: #9fb0c8; }
+  .vaultActions { display: flex; gap: 6px; flex: 0 0 auto; }
+  .sectionTitle { margin: 18px 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #7f8ea6; }
   @media (max-width: 680px) {
     .page { padding: 20px 18px 44px; }
     h1 { font-size: 28px; }
@@ -775,6 +795,7 @@ pub enum SettingsTab {
     General,
     Sync,
     Extensions,
+    Vault,
 }
 
 impl SettingsTab {
@@ -783,6 +804,7 @@ impl SettingsTab {
             SettingsTab::General => "general",
             SettingsTab::Sync => "sync",
             SettingsTab::Extensions => "extensions",
+            SettingsTab::Vault => "vault",
         }
     }
 
@@ -791,6 +813,7 @@ impl SettingsTab {
             "general" | "ajustes" => Some(SettingsTab::General),
             "sync" | "sincronizar" | "sincronizacion" | "sincronización" => Some(SettingsTab::Sync),
             "extensions" | "extensiones" => Some(SettingsTab::Extensions),
+            "vault" | "passwords" | "contrasenas" | "contraseñas" | "datos" => Some(SettingsTab::Vault),
             _ => None,
         }
     }
@@ -802,6 +825,7 @@ pub struct SettingsData {
     pub language: Language,
     pub hardware_acceleration: bool,
     pub adblock_enabled: bool,
+    pub page_theme: crate::config::PageTheme,
     pub tab: SettingsTab,
     pub sync_sources: Vec<crate::sync::SourceInfo>,
     pub sync_reports: Vec<crate::sync::SyncReport>,
@@ -809,6 +833,7 @@ pub struct SettingsData {
     pub extensions_error: Option<String>,
     pub extension_message: Option<String>,
     pub extension_message_is_error: bool,
+    pub vault: crate::vault::Vault,
 }
 
 fn switch_html(id: &str, label: &str, on: bool, extra_class: &str, data: &str) -> String {
@@ -856,6 +881,23 @@ pub fn settings_html(data: &SettingsData) -> String {
         ));
     }
 
+    let current_theme = data.page_theme;
+    let mut theme_options = String::new();
+    for (theme, label) in [
+        (crate::config::PageTheme::Auto, language.theme_auto()),
+        (crate::config::PageTheme::Light, language.theme_light()),
+        (crate::config::PageTheme::Dark, language.theme_dark()),
+    ] {
+        let active = theme == current_theme;
+        theme_options.push_str(&format!(
+            r#"<button type="button" class="themeOpt{active}" data-theme="{id}" role="radio" aria-checked="{checked}">{label}</button>"#,
+            active = if active { " active" } else { "" },
+            id = theme.id(),
+            checked = if active { "true" } else { "false" },
+            label = escape_html(label),
+        ));
+    }
+
     let general_panel = format!(
         r#"
   <div class="tabPanel{hidden}" data-panel="general">
@@ -884,6 +926,18 @@ pub fn settings_html(data: &SettingsData) -> String {
         {adblock_switch}
       </div>
     </section>
+    <section class="card" role="radiogroup" aria-label="{theme_label}">
+      <div class="settingRow">
+        <div class="settingIcon">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg>
+        </div>
+        <div class="settingText">
+          <h3 class="settingTitle">{theme_label}</h3>
+          <p class="settingDesc">{theme_desc}</p>
+        </div>
+      </div>
+      <div class="themeRow">{theme_options}</div>
+    </section>
     <section class="card">
       <div class="settingRow">
         <div class="settingIcon">
@@ -907,6 +961,9 @@ pub fn settings_html(data: &SettingsData) -> String {
         adblock_label = escape_html(language.settings_adblock()),
         adblock_desc = escape_html(language.settings_adblock_desc()),
         adblock_switch = switch_html("adblockToggle", language.settings_adblock(), data.adblock_enabled, "", ""),
+        theme_label = escape_html(language.settings_page_theme()),
+        theme_desc = escape_html(language.settings_page_theme_desc()),
+        theme_options = theme_options,
         hardware_label = escape_html(language.settings_hardware()),
         hardware_desc = escape_html(language.settings_hardware_desc()),
         hardware_restart = escape_html(language.settings_hardware_restart()),
@@ -958,23 +1015,37 @@ pub fn settings_html(data: &SettingsData) -> String {
     let mut sync_notice = String::new();
     for report in &data.sync_reports {
         let browser_name = report.kind.name();
-        let (message, is_error) = match report.errors.first() {
-            Some(error) => (language.sync_failed(browser_name, error), true),
-            None => (
-                language.sync_result(
-                    browser_name,
-                    report.history_added,
-                    report.cookies_imported,
-                    report.cookies_skipped,
-                ),
-                false,
-            ),
-        };
-        sync_notice.push_str(&format!(
-            "<div class=\"notice{}\">{}</div>",
-            if is_error { " error" } else { "" },
-            escape_html(&message)
-        ));
+        let did_add = report.history_added > 0
+            || report.cookies_imported > 0
+            || report.logins_added > 0
+            || report.personal_added > 0;
+        if did_add || report.errors.is_empty() {
+            let message = language.sync_result(
+                browser_name,
+                report.history_added,
+                report.cookies_imported,
+                report.logins_added,
+                report.personal_added,
+                report.cookies_skipped,
+                report.logins_skipped,
+            );
+            sync_notice.push_str(&format!(
+                "<div class=\"notice\">{}</div>",
+                escape_html(&message)
+            ));
+            for error in &report.errors {
+                sync_notice.push_str(&format!(
+                    "<div class=\"notice warn\">{}</div>",
+                    escape_html(&language.sync_warning(error))
+                ));
+            }
+        } else {
+            let error = report.errors.first().map(String::as_str).unwrap_or_default();
+            sync_notice.push_str(&format!(
+                "<div class=\"notice error\">{}</div>",
+                escape_html(&language.sync_failed(browser_name, error))
+            ));
+        }
     }
     let sync_panel = format!(
         r#"
@@ -1016,6 +1087,11 @@ pub fn settings_html(data: &SettingsData) -> String {
     } else {
         ext_list.push_str("<div class=\"card\">");
         for extension in &data.extensions {
+            let display_name = if extension.version.trim().is_empty() {
+                extension.name.clone()
+            } else {
+                format!("{} {}", extension.name, extension.version)
+            };
             ext_list.push_str(&format!(
                 r#"<div class="extRow">
           <div class="rowMain">
@@ -1027,7 +1103,7 @@ pub fn settings_html(data: &SettingsData) -> String {
             <button type="button" class="btn small danger" data-ext-remove="{id}">{remove}</button>
           </div>
         </div>"#,
-                name = escape_html(&extension.name),
+                name = escape_html(&display_name),
                 id = escape_html(&extension.id),
                 switch = switch_html(
                     &format!("ext-{}", extension.id),
@@ -1061,15 +1137,97 @@ pub fn settings_html(data: &SettingsData) -> String {
         note = escape_html(language.extensions_note()),
     );
 
+    let vault = &data.vault;
+    let mut vault_rows = String::new();
+    if vault.logins.is_empty() && vault.personal.is_empty() {
+        vault_rows.push_str(&format!(
+            "<div class=\"card empty small\"><p>{}</p></div>",
+            escape_html(language.vault_empty())
+        ));
+    } else {
+        if !vault.logins.is_empty() {
+            vault_rows.push_str(&format!("<div class=\"sectionTitle\">{}</div><div class=\"card\">", escape_html(language.vault_logins())));
+            for login in &vault.logins {
+                let username = if login.username.trim().is_empty() {
+                    language.vault_no_username().to_string()
+                } else {
+                    login.username.clone()
+                };
+                vault_rows.push_str(&format!(
+                    r#"<div class="vaultRow">
+          <div class="vaultMain">
+            <div class="vaultTitle" title="{url}">{host}</div>
+            <div class="vaultSub">{username} · {source}</div>
+          </div>
+          <div class="vaultActions">
+            <span class="vaultPass" data-pass="{password}">••••••••</span>
+            <button type="button" class="btn small" data-vault-show>{show}</button>
+            <button type="button" class="btn small danger" data-vault-del-login="{id}">{delete}</button>
+          </div>
+        </div>"#,
+                    url = escape_html(&login.url),
+                    host = escape_html(&vault_host(&login.url)),
+                    username = escape_html(&username),
+                    source = escape_html(&login.source),
+                    password = escape_html(&login.password),
+                    show = escape_html(language.vault_show()),
+                    delete = escape_html(language.vault_delete()),
+                    id = login.id,
+                ));
+            }
+            vault_rows.push_str("</div>");
+        }
+        if !vault.personal.is_empty() {
+            vault_rows.push_str(&format!("<div class=\"sectionTitle\">{}</div><div class=\"card\">", escape_html(language.vault_personal())));
+            for entry in &vault.personal {
+                vault_rows.push_str(&format!(
+                    r#"<div class="vaultRow">
+          <div class="vaultMain">
+            <div class="vaultTitle">{label}</div>
+            <div class="vaultSub" title="{value}">{value}</div>
+          </div>
+          <div class="vaultActions">
+            <button type="button" class="btn small danger" data-vault-del-personal="{id}">{delete}</button>
+          </div>
+        </div>"#,
+                    label = escape_html(&entry.label),
+                    value = escape_html(&entry.value),
+                    delete = escape_html(language.vault_delete()),
+                    id = entry.id,
+                ));
+            }
+            vault_rows.push_str("</div>");
+        }
+        vault_rows.push_str(&format!(
+            "<div class=\"toolbar\" style=\"margin-top:14px\"><button type=\"button\" class=\"btn small danger\" id=\"vaultClear\">{}</button></div>",
+            escape_html(language.vault_clear())
+        ));
+    }
+    let vault_panel = format!(
+        r#"
+  <div class="tabPanel{hidden}" data-panel="vault">
+    <p class="note">{desc}</p>
+    {vault_rows}
+    <p class="note">{fill_note}</p>
+  </div>
+"#,
+        hidden = if data.tab == SettingsTab::Vault { "" } else { " hidden" },
+        desc = escape_html(language.vault_desc()),
+        vault_rows = vault_rows,
+        fill_note = escape_html(language.vault_fill_note()),
+    );
+
     let body = format!(
         r#"
   <div class="tabs" role="tablist">
     <button type="button" class="tabBtn{general_active}" data-tab="general" role="tab" aria-selected="{general_selected}">{general_label}</button>
     <button type="button" class="tabBtn{sync_active}" data-tab="sync" role="tab" aria-selected="{sync_selected}">{sync_label}</button>
+    <button type="button" class="tabBtn{vault_active}" data-tab="vault" role="tab" aria-selected="{vault_selected}">{vault_label}</button>
     <button type="button" class="tabBtn{ext_active}" data-tab="extensions" role="tab" aria-selected="{ext_selected}">{ext_label}</button>
   </div>
   {general_panel}
   {sync_panel}
+  {vault_panel}
   {extensions_panel}
 "#,
         general_active = if data.tab == SettingsTab::General { " active" } else { "" },
@@ -1078,11 +1236,15 @@ pub fn settings_html(data: &SettingsData) -> String {
         sync_active = if data.tab == SettingsTab::Sync { " active" } else { "" },
         sync_selected = if data.tab == SettingsTab::Sync { "true" } else { "false" },
         sync_label = escape_html(language.settings_tab_sync()),
+        vault_active = if data.tab == SettingsTab::Vault { " active" } else { "" },
+        vault_selected = if data.tab == SettingsTab::Vault { "true" } else { "false" },
+        vault_label = escape_html(language.settings_tab_vault()),
         ext_active = if data.tab == SettingsTab::Extensions { " active" } else { "" },
         ext_selected = if data.tab == SettingsTab::Extensions { "true" } else { "false" },
         ext_label = escape_html(language.settings_tab_extensions()),
         general_panel = general_panel,
         sync_panel = sync_panel,
+        vault_panel = vault_panel,
         extensions_panel = extensions_panel,
     );
 
@@ -1148,8 +1310,50 @@ pub fn settings_html(data: &SettingsData) -> String {
       try { window.__nucleoIpc('sync:' + button.dataset.sync); } catch (_) {}
     });
   });
-"#;
-    page_shell(language, language.settings(), &body, script)
+  document.querySelectorAll('.themeOpt').forEach((button) => {
+    button.addEventListener('click', () => {
+      if (button.classList.contains('active')) return;
+      try { window.__nucleoIpc('theme:' + button.dataset.theme); } catch (_) {}
+    });
+  });
+  document.querySelectorAll('[data-vault-show]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const row = button.closest('.vaultRow');
+      const pass = row ? row.querySelector('[data-pass]') : null;
+      if (!pass) return;
+      const shown = pass.dataset.shown === '1';
+      pass.textContent = shown ? '••••••••' : (pass.dataset.pass || '');
+      pass.dataset.shown = shown ? '0' : '1';
+      button.textContent = shown ? BUTTON_HIDE : BUTTON_SHOW;
+    });
+  });
+  document.querySelectorAll('[data-vault-del-login]').forEach((button) => {
+    button.addEventListener('click', () => {
+      try { window.__nucleoIpc('vault-delete-login:' + button.dataset.vaultDelLogin); } catch (_) {}
+    });
+  });
+  document.querySelectorAll('[data-vault-del-personal]').forEach((button) => {
+    button.addEventListener('click', () => {
+      try { window.__nucleoIpc('vault-delete-personal:' + button.dataset.vaultDelPersonal); } catch (_) {}
+    });
+  });
+  const vaultClear = document.getElementById('vaultClear');
+  if (vaultClear) vaultClear.addEventListener('click', () => {
+    if (vaultClear.dataset.confirm !== '1') { vaultClear.dataset.confirm = '1'; vaultClear.textContent = BUTTON_CLEAR_CONFIRM; return; }
+    try { window.__nucleoIpc('vault-clear'); } catch (_) {}
+  });
+"#
+    .replace("BUTTON_SHOW", &json_string(language.vault_show()))
+    .replace("BUTTON_HIDE", &json_string(language.vault_hide()))
+    .replace("BUTTON_CLEAR_CONFIRM", &json_string(if language == Language::Es { "¿Seguro? Pulsa otra vez" } else { "Are you sure? Press again" }));
+    page_shell(language, language.settings(), &body, &script)
+}
+
+fn vault_host(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(|host| host.to_string()))
+        .unwrap_or_else(|| url.to_string())
 }
 
 fn escape_html(text: &str) -> String {
@@ -1244,6 +1448,7 @@ mod tests {
             language,
             hardware_acceleration: true,
             adblock_enabled: true,
+            page_theme: crate::config::PageTheme::Auto,
             tab: SettingsTab::General,
             sync_sources: Vec::new(),
             sync_reports: Vec::new(),
@@ -1251,6 +1456,7 @@ mod tests {
             extensions_error: None,
             extension_message: None,
             extension_message_is_error: false,
+            vault: crate::vault::Vault::default(),
         }
     }
 
@@ -1310,7 +1516,11 @@ mod tests {
         data.extensions = vec![crate::extensions::ExtensionInfo {
             id: "abcdefghijklmnopabcdefghijklmnop".to_string(),
             name: "Mi extensión".to_string(),
+            version: "1.2.3".to_string(),
             enabled: true,
+            pinned: true,
+            options_page: Some("options.html".to_string()),
+            popup: None,
         }];
         let html = settings_html(&data);
         assert!(html.contains("data-panel=\"extensions\""));
@@ -1326,16 +1536,20 @@ mod tests {
             history_added: 12,
             cookies_imported: 4,
             cookies_skipped: 1,
+            logins_added: 3,
+            logins_skipped: 2,
+            personal_added: 5,
             errors: Vec::new(),
         }];
         let html = settings_html(&data);
-        assert!(html.contains("Sincronizado Google Chrome: +12 historial, 4 cookies, 1 omitidas (protegidas o ilegibles)."));
+        assert!(html.contains("Sincronizado Google Chrome: +12 historial, 4 cookies, +3 contraseñas, +5 datos personales. Omitidos: 1 cookies, 2 contraseñas (protegidos o ilegibles)."));
         assert!(html.contains("data-sync=\"chrome\""));
+        assert!(html.contains("Mi extensión 1.2.3"));
     }
 
     #[test]
     fn settings_tab_roundtrip() {
-        for tab in [SettingsTab::General, SettingsTab::Sync, SettingsTab::Extensions] {
+        for tab in [SettingsTab::General, SettingsTab::Sync, SettingsTab::Extensions, SettingsTab::Vault] {
             assert_eq!(SettingsTab::from_id(tab.id()), Some(tab));
         }
         assert_eq!(SettingsTab::from_id("extensiones"), Some(SettingsTab::Extensions));

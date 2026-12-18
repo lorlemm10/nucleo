@@ -501,15 +501,15 @@ impl Language {
     // ── Sync page ────────────────────────────────────────────────────────────
     pub fn sync_desc(self) -> &'static str {
         match self {
-            Language::En => "Import history and open sessions (cookies) from Chrome, Edge, Brave and Firefox.",
-            Language::Es => "Importa el historial y las sesiones abiertas (cookies) de Chrome, Edge, Brave y Firefox.",
+            Language::En => "Import history, open sessions (cookies), saved passwords and personal data (autofill values and addresses) from Chrome, Edge, Brave and Firefox.",
+            Language::Es => "Importa historial, sesiones abiertas (cookies), contraseñas guardadas y datos personales (autocompletado y direcciones) de Chrome, Edge, Brave y Firefox.",
         }
     }
 
     pub fn sync_note(self) -> &'static str {
         match self {
-            Language::En => "Núcleo reads a copy of each browser's data, so you can keep those browsers open. Cookies with the newest Chrome protection cannot be read and are skipped.",
-            Language::Es => "Núcleo lee una copia de los datos de cada navegador, así que puedes mantenerlos abiertos. Las cookies con la protección más nueva de Chrome no se pueden leer y se omiten.",
+            Language::En => "Núcleo reads a copy of each browser's data, so you can keep those browsers open. Cookies and passwords protected by app-bound encryption (newer Chrome, Edge and Brave) and Firefox profiles with a primary password are skipped and reported.",
+            Language::Es => "Núcleo lee una copia de los datos de cada navegador, así que puedes mantenerlos abiertos. Las cookies y contraseñas con cifrado vinculado al navegador (Chrome, Edge y Brave recientes) y los perfiles de Firefox con contraseña principal se omiten y se informan.",
         }
     }
 
@@ -567,14 +567,41 @@ impl Language {
         }
     }
 
-    pub fn sync_result(self, browser: &str, history: usize, cookies: usize, skipped: usize) -> String {
+    pub fn sync_result(
+        self,
+        browser: &str,
+        history: usize,
+        cookies: usize,
+        logins: usize,
+        personal: usize,
+        cookies_skipped: usize,
+        logins_skipped: usize,
+    ) -> String {
         match self {
-            Language::En => format!(
-                "Synced {browser}: +{history} history, {cookies} cookies, {skipped} skipped (protected or unreadable)."
-            ),
-            Language::Es => format!(
-                "Sincronizado {browser}: +{history} historial, {cookies} cookies, {skipped} omitidas (protegidas o ilegibles)."
-            ),
+            Language::En => {
+                let base = format!(
+                    "Synced {browser}: +{history} history, {cookies} cookies, +{logins} passwords, +{personal} personal data."
+                );
+                if cookies_skipped == 0 && logins_skipped == 0 {
+                    base
+                } else {
+                    format!(
+                        "{base} Skipped: {cookies_skipped} cookies, {logins_skipped} passwords (protected or unreadable)."
+                    )
+                }
+            }
+            Language::Es => {
+                let base = format!(
+                    "Sincronizado {browser}: +{history} historial, {cookies} cookies, +{logins} contraseñas, +{personal} datos personales."
+                );
+                if cookies_skipped == 0 && logins_skipped == 0 {
+                    base
+                } else {
+                    format!(
+                        "{base} Omitidos: {cookies_skipped} cookies, {logins_skipped} contraseñas (protegidos o ilegibles)."
+                    )
+                }
+            }
         }
     }
 
@@ -585,18 +612,25 @@ impl Language {
         }
     }
 
+    pub fn sync_warning(self, error: &str) -> String {
+        match self {
+            Language::En => format!("Some data could not be read: {error}"),
+            Language::Es => format!("No se pudieron leer algunos datos: {error}"),
+        }
+    }
+
     // ── Extensions page ──────────────────────────────────────────────────────
     pub fn extensions_desc(self) -> &'static str {
         match self {
-            Language::En => "Install Chrome extensions from an unpacked folder or a .crx file, and enable, disable or remove them.",
-            Language::Es => "Instala extensiones de Chrome desde una carpeta descomprimida o un archivo .crx, y actívalas, desactívalas o quítalas.",
+            Language::En => "Install extensions directly from the Chrome Web Store or Edge Add-ons, or from an unpacked folder or .crx file, and enable, disable or remove them.",
+            Language::Es => "Instala extensiones directamente desde Chrome Web Store o Edge Add-ons, o desde una carpeta descomprimida o un archivo .crx, y actívalas, desactívalas o quítalas.",
         }
     }
 
     pub fn extensions_note(self) -> &'static str {
         match self {
-            Language::En => "Toolbar buttons are not shown. Content scripts and background features work.",
-            Language::Es => "Los botones de la barra no se muestran. Los scripts de contenido y las funciones de fondo sí funcionan.",
+            Language::En => "Open an extension page in the Chrome Web Store or Edge Add-ons and press the puzzle button next to the address bar to install it directly. Extensions can be pinned, configured and removed from that panel. Content scripts and background features work; pinned buttons open the extension popup or settings page.",
+            Language::Es => "Abre la página de una extensión en Chrome Web Store o Edge Add-ons y pulsa el botón de puzzle junto a la barra de dirección para instalarla directamente. Las extensiones se pueden fijar, configurar y quitar desde ese panel. Los scripts de contenido y las funciones de fondo funcionan; los botones fijados abren la ventana o la página de ajustes de la extensión.",
         }
     }
 
@@ -780,6 +814,241 @@ impl Language {
         match self {
             Language::En => "Could not read the image.",
             Language::Es => "No se pudo leer la imagen.",
+        }
+    }
+
+    // ── Page theme ───────────────────────────────────────────────────────────
+    pub fn settings_page_theme(self) -> &'static str {
+        match self {
+            Language::En => "Page theme",
+            Language::Es => "Tema de las páginas",
+        }
+    }
+
+    pub fn settings_page_theme_desc(self) -> &'static str {
+        match self {
+            Language::En => "Force every page, including Gmail and GitHub, to light or dark. Automatic follows each site.",
+            Language::Es => "Fuerza todas las páginas, como Gmail o GitHub, a modo claro u oscuro. Automático sigue el tema de cada sitio.",
+        }
+    }
+
+    pub fn theme_auto(self) -> &'static str {
+        match self {
+            Language::En => "Automatic",
+            Language::Es => "Automático",
+        }
+    }
+
+    pub fn theme_light(self) -> &'static str {
+        match self {
+            Language::En => "Light",
+            Language::Es => "Claro",
+        }
+    }
+
+    pub fn theme_dark(self) -> &'static str {
+        match self {
+            Language::En => "Dark",
+            Language::Es => "Oscuro",
+        }
+    }
+
+    // ── Vault tab ────────────────────────────────────────────────────────────
+    pub fn settings_tab_vault(self) -> &'static str {
+        match self {
+            Language::En => "Passwords & data",
+            Language::Es => "Contraseñas y datos",
+        }
+    }
+
+    pub fn vault_title(self) -> &'static str {
+        match self {
+            Language::En => "Passwords and personal data",
+            Language::Es => "Contraseñas y datos personales",
+        }
+    }
+
+    pub fn vault_desc(self) -> &'static str {
+        match self {
+            Language::En => "Passwords, autofill values and addresses imported from other browsers. They are stored encrypted on this PC and offered on matching sites.",
+            Language::Es => "Contraseñas, datos de autocompletado y direcciones importados de otros navegadores. Se guardan cifrados en este PC y se ofrecen en los sitios que coinciden.",
+        }
+    }
+
+    pub fn vault_logins(self) -> &'static str {
+        match self {
+            Language::En => "Saved passwords",
+            Language::Es => "Contraseñas guardadas",
+        }
+    }
+
+    pub fn vault_personal(self) -> &'static str {
+        match self {
+            Language::En => "Personal data",
+            Language::Es => "Datos personales",
+        }
+    }
+
+    pub fn vault_empty(self) -> &'static str {
+        match self {
+            Language::En => "No imported passwords or personal data yet. Use Sync data to import them.",
+            Language::Es => "Aún no hay contraseñas ni datos personales importados. Usa Sincronizar datos para importarlos.",
+        }
+    }
+
+    pub fn vault_show(self) -> &'static str {
+        match self {
+            Language::En => "Show",
+            Language::Es => "Mostrar",
+        }
+    }
+
+    pub fn vault_hide(self) -> &'static str {
+        match self {
+            Language::En => "Hide",
+            Language::Es => "Ocultar",
+        }
+    }
+
+    pub fn vault_delete(self) -> &'static str {
+        match self {
+            Language::En => "Delete",
+            Language::Es => "Eliminar",
+        }
+    }
+
+    pub fn vault_clear(self) -> &'static str {
+        match self {
+            Language::En => "Delete all",
+            Language::Es => "Eliminar todo",
+        }
+    }
+
+    pub fn vault_no_username(self) -> &'static str {
+        match self {
+            Language::En => "(no username)",
+            Language::Es => "(sin usuario)",
+        }
+    }
+
+    pub fn vault_fill_note(self) -> &'static str {
+        match self {
+            Language::En => "On sites with a saved password, Núcleo shows a 'Fill with Núcleo' button. Nothing is filled until you click it.",
+            Language::Es => "En sitios con una contraseña guardada, Núcleo muestra un botón 'Rellenar con Núcleo'. No se rellena nada hasta que lo pulsas.",
+        }
+    }
+
+    // ── Account panel ────────────────────────────────────────────────────────
+    pub fn account_title(self) -> &'static str {
+        match self {
+            Language::En => "Google account",
+            Language::Es => "Cuenta de Google",
+        }
+    }
+
+    pub fn account_desc(self) -> &'static str {
+        match self {
+            Language::En => "Link your Google account to keep Gmail, YouTube and other Google sites signed in in Núcleo.",
+            Language::Es => "Vincula tu cuenta de Google para mantener Gmail, YouTube y otras webs de Google con la sesión iniciada en Núcleo.",
+        }
+    }
+
+    pub fn account_sign_in(self) -> &'static str {
+        match self {
+            Language::En => "Sign in with Google",
+            Language::Es => "Iniciar sesión con Google",
+        }
+    }
+
+    pub fn account_linked(self) -> &'static str {
+        match self {
+            Language::En => "Google account linked",
+            Language::Es => "Cuenta de Google vinculada",
+        }
+    }
+
+    pub fn account_linked_desc(self) -> &'static str {
+        match self {
+            Language::En => "Google sites stay signed in in this browser profile until you sign out.",
+            Language::Es => "Las webs de Google mantienen la sesión iniciada en este perfil hasta que cierres sesión.",
+        }
+    }
+
+    pub fn account_open(self) -> &'static str {
+        match self {
+            Language::En => "Open my account",
+            Language::Es => "Abrir mi cuenta",
+        }
+    }
+
+    pub fn account_sign_out(self) -> &'static str {
+        match self {
+            Language::En => "Sign out",
+            Language::Es => "Cerrar sesión",
+        }
+    }
+
+    pub fn account_note(self) -> &'static str {
+        match self {
+            Language::En => "Núcleo opens Google's own sign-in page. Your password is typed on Google's page and is never seen by Núcleo.",
+            Language::Es => "Núcleo abre la página de inicio de sesión de Google. Tu contraseña se escribe en la página de Google y Núcleo nunca la ve.",
+        }
+    }
+
+    // ── Extensions panel ─────────────────────────────────────────────────────
+    pub fn extensions_panel_title(self) -> &'static str {
+        match self {
+            Language::En => "Extensions",
+            Language::Es => "Extensiones",
+        }
+    }
+
+    pub fn extensions_pin(self) -> &'static str {
+        match self {
+            Language::En => "Pin",
+            Language::Es => "Fijar",
+        }
+    }
+
+    pub fn extensions_unpin(self) -> &'static str {
+        match self {
+            Language::En => "Unpin",
+            Language::Es => "Desfijar",
+        }
+    }
+
+    pub fn extensions_configure(self) -> &'static str {
+        match self {
+            Language::En => "Configure",
+            Language::Es => "Configurar",
+        }
+    }
+
+    pub fn extensions_uninstall(self) -> &'static str {
+        match self {
+            Language::En => "Uninstall",
+            Language::Es => "Desinstalar",
+        }
+    }
+
+    pub fn extensions_install_store(self, store: &str) -> String {
+        match self {
+            Language::En => format!("Install from {store}"),
+            Language::Es => format!("Instalar desde {store}"),
+        }
+    }
+
+    pub fn extensions_store_desc(self) -> &'static str {
+        match self {
+            Language::En => "This page is in a supported store. Press Install to download and add the extension directly, with no folder or .crx file.",
+            Language::Es => "Esta página es de una tienda compatible. Pulsa Instalar para descargar y añadir la extensión directamente, sin carpeta ni archivo .crx.",
+        }
+    }
+
+    pub fn extensions_panel_empty(self) -> &'static str {
+        match self {
+            Language::En => "No extensions installed. Open a Chrome Web Store or Edge Add-ons page to install one.",
+            Language::Es => "No hay extensiones instaladas. Abre una página de Chrome Web Store o Edge Add-ons para instalar una.",
         }
     }
 }

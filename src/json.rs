@@ -56,6 +56,75 @@ pub fn has_field(text: &str, key: &str) -> bool {
     false
 }
 
+/// Return every object inside the array stored under `"key": [ ... ]` as
+/// text slices. Only string values are assumed; used for Firefox logins.json.
+pub fn array_objects(text: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\"");
+    let bytes = text.as_bytes();
+    let Some(found) = text.find(&needle) else {
+        return Vec::new();
+    };
+    let mut index = found + needle.len();
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if index >= bytes.len() || bytes[index] != b':' {
+        return Vec::new();
+    }
+    index += 1;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if index >= bytes.len() || bytes[index] != b'[' {
+        return Vec::new();
+    }
+    index += 1;
+    let mut objects = Vec::new();
+    while index < bytes.len() {
+        match bytes[index] {
+            b' ' | b'\n' | b'\r' | b'\t' | b',' => index += 1,
+            b']' => break,
+            b'{' => {
+                let start = index;
+                let mut depth = 0i32;
+                let mut in_string = false;
+                let mut escaped = false;
+                while index < bytes.len() {
+                    let byte = bytes[index];
+                    if in_string {
+                        if escaped {
+                            escaped = false;
+                        } else if byte == b'\\' {
+                            escaped = true;
+                        } else if byte == b'"' {
+                            in_string = false;
+                        }
+                    } else {
+                        match byte {
+                            b'"' => in_string = true,
+                            b'{' => depth += 1,
+                            b'}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    index += 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    index += 1;
+                }
+                if let Ok(object) = std::str::from_utf8(&bytes[start..index.min(bytes.len())]) {
+                    objects.push(object.to_string());
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    objects
+}
+
 /// Decode a JSON string starting at the opening quote of `text`.
 pub fn parse_string(text: &str) -> Option<String> {
     let mut chars = text.chars();

@@ -12,6 +12,7 @@ use url::Url;
 
 use crate::browser::{BASE_CHROME_HEIGHT, Browser, ENGINE_ROW_HEIGHT, Tab};
 use crate::engines::EngineId;
+use crate::extensions::Store;
 use crate::pages::InternalPage;
 
 // ── Palette ──────────────────────────────────────────────────────────────────
@@ -53,6 +54,15 @@ pub enum UiAction {
     SelectEngine(EngineId),
     OpenInternal(InternalPage),
     ToggleAdblock,
+    RefreshExtensions,
+    RefreshAccount,
+    GoogleSignIn,
+    GoogleLogout,
+    OpenAccountPage,
+    OpenExtension { id: String, popup_only: bool },
+    PinExtension { id: String, pinned: bool },
+    RemoveExtension { id: String },
+    InstallStore { store: Store, id: String },
     FocusContent,
     FocusOmnibox,
 }
@@ -64,6 +74,8 @@ pub struct UiState {
     pub editing: bool,
     pub engine_menu_open: bool,
     pub menu_open: bool,
+    pub extensions_open: bool,
+    pub account_open: bool,
     pub(crate) focus_request: bool,
     pub(crate) select_all: bool,
     last_tab_id: Option<u64>,
@@ -76,6 +88,8 @@ impl UiState {
             editing: false,
             engine_menu_open: false,
             menu_open: false,
+            extensions_open: false,
+            account_open: false,
             focus_request: false,
             select_all: false,
             last_tab_id: None,
@@ -95,12 +109,14 @@ impl UiState {
     pub fn close_overlays(&mut self) {
         self.engine_menu_open = false;
         self.menu_open = false;
+        self.extensions_open = false;
+        self.account_open = false;
     }
 
-    /// Width of the right-hand menu panel when it is open; the WebView is
-    /// narrowed so the egui-drawn panel stays visible next to the page.
+    /// Width of the right-hand panel when one is open; the WebView is narrowed
+    /// so the egui-drawn panel stays visible next to the page.
     pub fn side_panel_width(&self) -> f32 {
-        if self.menu_open {
+        if self.menu_open || self.extensions_open || self.account_open {
             MENU_PANEL_WIDTH
         } else {
             0.0
@@ -116,6 +132,8 @@ impl UiState {
             self.editing = false;
             self.engine_menu_open = false;
             self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
             self.omnibox = url;
             self.focus_request = false;
             self.select_all = false;
@@ -133,6 +151,8 @@ impl UiState {
         self.select_all = false;
         self.engine_menu_open = false;
         self.menu_open = false;
+        self.extensions_open = false;
+        self.account_open = false;
     }
 
     /// Ctrl+L or clicking the address bar: show the current URL, selected.
@@ -144,6 +164,8 @@ impl UiState {
         self.select_all = true;
         self.engine_menu_open = false;
         self.menu_open = false;
+        self.extensions_open = false;
+        self.account_open = false;
     }
 
     /// Drop editing state and copy the active URL into the address bar.
@@ -155,6 +177,8 @@ impl UiState {
         self.select_all = false;
         self.engine_menu_open = false;
         self.menu_open = false;
+        self.extensions_open = false;
+        self.account_open = false;
     }
 
     pub fn on_blur_from_page(&mut self, browser: &Browser) {
@@ -173,6 +197,8 @@ impl UiState {
     pub fn on_engine_changed(&mut self, browser: &Browser, from_page: bool) {
         self.engine_menu_open = false;
         self.menu_open = false;
+        self.extensions_open = false;
+        self.account_open = false;
         self.last_tab_id = browser.active_id();
         if from_page {
             self.editing = false;
@@ -310,18 +336,30 @@ impl UiState {
         }
         if k_history {
             self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
             actions.push(UiAction::OpenInternal(InternalPage::History));
         }
         if k_downloads {
             self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
             actions.push(UiAction::OpenInternal(InternalPage::Downloads));
         }
 
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
-        if escape && (self.engine_menu_open || self.editing || self.menu_open) {
+        if escape
+            && (self.engine_menu_open
+                || self.editing
+                || self.menu_open
+                || self.extensions_open
+                || self.account_open)
+        {
             let was_editing = self.editing;
             self.engine_menu_open = false;
             self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
             if was_editing {
                 self.editing = false;
                 self.omnibox = browser.active_display_url();
@@ -369,6 +407,8 @@ impl UiState {
         if brand_resp.clicked() {
             self.engine_menu_open = false;
             self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
             actions.push(UiAction::Home);
         }
 
@@ -537,6 +577,8 @@ impl UiState {
         if plus_resp.clicked() {
             self.engine_menu_open = false;
             self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
             actions.push(UiAction::NewTab);
         }
 
@@ -578,19 +620,36 @@ impl UiState {
             if enabled && resp.clicked() {
                 self.engine_menu_open = false;
                 self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
                 actions.push(action);
             }
         }
 
         // ── Address bar ──────────────────────────────────────────────────────
         let menu_btn_rect = r(w - 46.0, 52.0, 36.0, 36.0);
-        let shield_btn_rect = r(w - 88.0, 52.0, 36.0, 36.0);
+        let account_btn_rect = r(w - 88.0, 52.0, 36.0, 36.0);
+        let ext_btn_rect = r(w - 130.0, 52.0, 36.0, 36.0);
+        let shield_btn_rect = r(w - 172.0, 52.0, 36.0, 36.0);
         let engine_label = engine.name();
         let label_w = measure(&painter, engine_label, semibold(13.0));
         let pill_w = 12.0 + 16.0 + 7.0 + label_w + 6.0 + 9.0 + 11.0;
-        let pill_rect = r(w - 96.0 - pill_w, 52.0, pill_w, 36.0);
+        let pill_rect = r(w - 180.0 - pill_w, 52.0, pill_w, 36.0);
+        let pinned_exts: Vec<_> = browser
+            .extensions_snapshot()
+            .iter()
+            .filter(|extension| extension.pinned)
+            .take(4)
+            .cloned()
+            .collect();
+        let pinned_start = pill_rect.min.x - origin.x - 6.0 - pinned_exts.len() as f32 * 36.0;
         let bar_x = 166.0;
-        let bar_right = (pill_rect.min.x - origin.x - 10.0).max(bar_x + 120.0);
+        let bar_right = (if pinned_exts.is_empty() {
+            pill_rect.min.x - origin.x - 10.0
+        } else {
+            pinned_start - 8.0
+        })
+        .max(bar_x + 120.0);
         let bar_rect = r(bar_x, 52.0, bar_right - bar_x, 36.0);
         let bar_resp = ui.interact(bar_rect, omni_id.with("bar"), Sense::click());
         let bar_hover = bar_resp.hovered();
@@ -687,6 +746,8 @@ impl UiState {
             self.editing = true;
             self.engine_menu_open = false;
             self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
             want_focus = true;
             want_select_all = clicked_bar || clicked_text;
         } else if clicked_bar && !clicked_text {
@@ -778,6 +839,8 @@ impl UiState {
         }
         if pill_resp.clicked() {
             self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
             self.engine_menu_open = !self.engine_menu_open;
             ctx.request_repaint();
             // The Rust chrome (not WebView2) must own the keyboard so Esc and
@@ -833,8 +896,158 @@ impl UiState {
         if shield_resp.clicked() {
             self.engine_menu_open = false;
             self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
             ctx.request_repaint();
             actions.push(UiAction::ToggleAdblock);
+        }
+
+        // ── Extensions button ────────────────────────────────────────────────
+        let ext_resp = ui
+            .interact(ext_btn_rect, ui.scope_id().with("extensions-button"), Sense::click())
+            .on_hover_text(lang.extensions_panel_title());
+        let ext_hover = ext_resp.hovered();
+        if self.extensions_open {
+            painter.rect_filled(ext_btn_rect, CornerRadius::same(11), blend(C_NAV, C_RUST, 0.22));
+            painter.rect_stroke(
+                ext_btn_rect,
+                CornerRadius::same(11),
+                Stroke::new(1.0, blend(C_NAV, C_RUST, 0.75)),
+                StrokeKind::Inside,
+            );
+        } else if ext_hover {
+            painter.rect_filled(ext_btn_rect, CornerRadius::same(11), C_HOVER);
+        }
+        draw_icon(
+            &painter,
+            ext_btn_rect.center(),
+            18.0,
+            Icon::Puzzle,
+            if self.extensions_open || ext_hover { C_TEXT } else { C_DIM },
+            1.7,
+        );
+        if ext_hover {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if ext_resp.clicked() {
+            self.engine_menu_open = false;
+            self.menu_open = false;
+            self.account_open = false;
+            self.extensions_open = !self.extensions_open;
+            if self.extensions_open {
+                self.editing = false;
+                self.omnibox = browser.active_display_url();
+                self.focus_request = false;
+                self.select_all = false;
+                ctx.memory_mut(|m| m.surrender_focus(omni_id));
+                actions.push(UiAction::FocusOmnibox);
+                actions.push(UiAction::RefreshExtensions);
+            } else {
+                actions.push(UiAction::FocusContent);
+            }
+            ctx.request_repaint();
+        }
+
+        // ── Account button ───────────────────────────────────────────────────
+        let account_resp = ui
+            .interact(account_btn_rect, ui.scope_id().with("account-button"), Sense::click())
+            .on_hover_text(lang.account_title());
+        let account_hover = account_resp.hovered();
+        let account_linked = browser.google_linked();
+        if self.account_open {
+            painter.rect_filled(account_btn_rect, CornerRadius::same(11), blend(C_NAV, Color32::from_rgb(66, 133, 244), 0.24));
+            painter.rect_stroke(
+                account_btn_rect,
+                CornerRadius::same(11),
+                Stroke::new(1.0, blend(C_NAV, Color32::from_rgb(66, 133, 244), 0.8)),
+                StrokeKind::Inside,
+            );
+        } else if account_hover {
+            painter.rect_filled(account_btn_rect, CornerRadius::same(11), C_HOVER);
+        }
+        let avatar_center = account_btn_rect.center();
+        let avatar_fill = if account_linked {
+            Color32::from_rgb(66, 133, 244)
+        } else if account_hover || self.account_open {
+            C_HOVER
+        } else {
+            C_FIELD
+        };
+        painter.circle_filled(avatar_center, 12.5, avatar_fill);
+        painter.circle_stroke(avatar_center, 12.5, Stroke::new(1.0, if account_linked { Color32::from_rgb(138, 180, 248) } else { C_BORDER }));
+        painter.text(
+            avatar_center + vec2(0.0, -0.5),
+            Align2::CENTER_CENTER,
+            "G",
+            semibold(12.0),
+            if account_linked { Color32::WHITE } else { C_DIM },
+        );
+        if account_hover {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if account_resp.clicked() {
+            self.engine_menu_open = false;
+            self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = !self.account_open;
+            if self.account_open {
+                self.editing = false;
+                self.omnibox = browser.active_display_url();
+                self.focus_request = false;
+                self.select_all = false;
+                ctx.memory_mut(|m| m.surrender_focus(omni_id));
+                actions.push(UiAction::FocusOmnibox);
+                actions.push(UiAction::RefreshAccount);
+            } else {
+                actions.push(UiAction::FocusContent);
+            }
+            ctx.request_repaint();
+        }
+
+        // ── Pinned extension shortcuts ───────────────────────────────────────
+        for (index, extension) in pinned_exts.iter().enumerate() {
+            let x = pinned_start + index as f32 * 36.0;
+            let rect = r(x, 54.0, 32.0, 32.0);
+            let resp = ui
+                .interact(rect, ui.scope_id().with(("pinned-ext", extension.id.as_str())), Sense::click())
+                .on_hover_text(format!("{} (v{})", extension.name, extension.version));
+            let hovered = resp.hovered();
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(9),
+                if hovered { C_HOVER } else { C_CARD },
+            );
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(9),
+                Stroke::new(1.0, if hovered { C_BORDER } else { C_BORDER_SOFT }),
+                StrokeKind::Inside,
+            );
+            if !extension.enabled {
+                painter.rect_filled(rect, CornerRadius::same(9), Color32::from_rgba_unmultiplied(10, 13, 20, 120));
+            }
+            let initial = extension
+                .name
+                .chars()
+                .find(|ch| ch.is_alphanumeric())
+                .map(|ch| ch.to_ascii_uppercase().to_string())
+                .unwrap_or_else(|| "E".to_string());
+            painter.text(
+                rect.center() + vec2(0.0, -0.5),
+                Align2::CENTER_CENTER,
+                initial,
+                bold(12.0),
+                if hovered { C_TEXT } else { C_DIM },
+            );
+            if hovered {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                actions.push(UiAction::OpenExtension {
+                    id: extension.id.clone(),
+                    popup_only: true,
+                });
+            }
         }
 
         // ── Menu button ──────────────────────────────────────────────────────
@@ -867,6 +1080,8 @@ impl UiState {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
         if menu_resp.clicked() {
+            self.extensions_open = false;
+            self.account_open = false;
             self.menu_open = !self.menu_open;
             self.engine_menu_open = false;
             if self.menu_open {
@@ -1075,6 +1290,8 @@ impl UiState {
                 }
                 if resp.clicked() {
                     self.menu_open = false;
+            self.extensions_open = false;
+            self.account_open = false;
                     ctx.request_repaint();
                     actions.push(action);
                 }
@@ -1117,6 +1334,291 @@ impl UiState {
                 font(11.5),
                 C_DIM,
             );
+        }
+
+        // ── Extensions panel ─────────────────────────────────────────────────
+        if self.extensions_open {
+            let panel_x = w - MENU_PANEL_WIDTH;
+            let top = BASE_CHROME_HEIGHT;
+            painter.rect_filled(r(panel_x, top, MENU_PANEL_WIDTH, (h - top).max(0.0)), 0.0, C_PANEL);
+            painter.line_segment(
+                [origin + vec2(panel_x + 0.5, top), origin + vec2(panel_x + 0.5, h)],
+                Stroke::new(1.0, C_BORDER),
+            );
+            let pad = 12.0;
+            let inner_x = panel_x + pad;
+            let inner_w = MENU_PANEL_WIDTH - pad * 2.0;
+            let mut y = top + 14.0;
+            painter.text(
+                origin + vec2(inner_x, y + 8.0),
+                Align2::LEFT_CENTER,
+                lang.extensions_panel_title(),
+                semibold(15.0),
+                C_TEXT,
+            );
+            y += 30.0;
+            if let Some((is_error, message)) = browser.extension_notice() {
+                let color = if is_error { Color32::from_rgb(255, 180, 164) } else { Color32::from_rgb(167, 243, 208) };
+                let galley = painter.layout(message.to_owned(), font(11.5), color, inner_w);
+                let height = galley.size().y + 14.0;
+                let notice_rect = r(inner_x, y, inner_w, height);
+                painter.rect_filled(
+                    notice_rect,
+                    CornerRadius::same(9),
+                    if is_error { Color32::from_rgba_unmultiplied(233, 101, 59, 26) } else { Color32::from_rgba_unmultiplied(62, 207, 142, 22) },
+                );
+                painter.galley(origin + vec2(inner_x + 8.0, y + 7.0), galley, color);
+                y += height + 10.0;
+            }
+            if let Some(store) = browser.store_candidate() {
+                let card = r(inner_x, y, inner_w, 106.0);
+                painter.rect_filled(card, CornerRadius::same(12), C_CARD);
+                painter.rect_stroke(card, CornerRadius::same(12), Stroke::new(1.0, blend(C_CARD, C_RUST, 0.55)), StrokeKind::Inside);
+                let store_title = match store.store {
+                    Store::Chrome => "Chrome Web Store",
+                    Store::Edge => "Edge Add-ons",
+                };
+                painter.text(
+                    pos2(card.min.x + 12.0, card.min.y + 18.0),
+                    Align2::LEFT_CENTER,
+                    store_title,
+                    semibold(12.5),
+                    C_TEXT,
+                );
+                painter.text(
+                    pos2(card.min.x + 12.0, card.min.y + 35.0),
+                    Align2::LEFT_CENTER,
+                    truncate_to_width(&painter, &store.id, font(10.5), inner_w - 24.0),
+                    font(10.5),
+                    C_FAINT,
+                );
+                let desc_galley = painter.layout(lang.extensions_store_desc().to_owned(), font(10.5), C_DIM, inner_w - 24.0);
+                painter.galley(pos2(card.min.x + 12.0, card.min.y + 43.0), desc_galley, C_DIM);
+                let button = r(card.min.x + 12.0, card.max.y - 34.0, inner_w - 24.0, 24.0);
+                let resp = ui.interact(button, ui.scope_id().with(("store-install", store.id.as_str())), Sense::click());
+                let hovered = resp.hovered();
+                painter.rect_filled(button, CornerRadius::same(8), if hovered { C_RUST_HOVER } else { C_RUST });
+                painter.text(
+                    button.center() + vec2(0.0, -0.5),
+                    Align2::CENTER_CENTER,
+                    lang.extensions_install_store(store_title),
+                    semibold(11.5),
+                    Color32::WHITE,
+                );
+                if hovered {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    actions.push(UiAction::InstallStore {
+                        store: store.store,
+                        id: store.id.clone(),
+                    });
+                }
+                y += 116.0;
+            }
+            let extensions_list = browser.extensions_snapshot();
+            if extensions_list.is_empty() {
+                let galley = painter.layout(lang.extensions_panel_empty().to_owned(), font(12.5), C_DIM, inner_w);
+                painter.galley(origin + vec2(inner_x, y + 4.0), galley, C_DIM);
+            } else {
+                let row_height = 86.0;
+                let room = ((h - y - 8.0) / row_height).floor().max(1.0) as usize;
+                let visible = extensions_list.len().min(room);
+                for extension in extensions_list.iter().take(visible) {
+                    let row = r(inner_x, y, inner_w, 80.0);
+                    painter.rect_filled(row, CornerRadius::same(12), C_CARD);
+                    painter.rect_stroke(row, CornerRadius::same(12), Stroke::new(1.0, C_BORDER_SOFT), StrokeKind::Inside);
+                    let icon_center = pos2(row.min.x + 24.0, row.min.y + 24.0);
+                    let tile_color = if extension.enabled { blend(C_CARD, C_RUST, 0.65) } else { C_HOVER };
+                    painter.circle_filled(icon_center, 14.0, tile_color);
+                    let initial = extension
+                        .name
+                        .chars()
+                        .find(|ch| ch.is_alphanumeric())
+                        .map(|ch| ch.to_ascii_uppercase().to_string())
+                        .unwrap_or_else(|| "E".to_string());
+                    painter.text(icon_center + vec2(0.0, -0.5), Align2::CENTER_CENTER, initial, bold(12.0), Color32::WHITE);
+                    painter.text(
+                        pos2(row.min.x + 46.0, row.min.y + 17.0),
+                        Align2::LEFT_CENTER,
+                        truncate_to_width(&painter, &extension.name, semibold(12.5), inner_w - 58.0),
+                        semibold(12.5),
+                        C_TEXT,
+                    );
+                    let meta = if extension.version.trim().is_empty() {
+                        if extension.enabled { lang.extensions_enabled().to_string() } else { lang.extensions_disabled().to_string() }
+                    } else {
+                        format!(
+                            "v{} · {}",
+                            extension.version,
+                            if extension.enabled { lang.extensions_enabled() } else { lang.extensions_disabled() }
+                        )
+                    };
+                    painter.text(
+                        pos2(row.min.x + 46.0, row.min.y + 33.0),
+                        Align2::LEFT_CENTER,
+                        truncate_to_width(&painter, &meta, font(10.5), inner_w - 58.0),
+                        font(10.5),
+                        C_FAINT,
+                    );
+                    // Buttons: pin, configure, uninstall.
+                    let button_y = row.min.y + 48.0;
+                    let pin_label = if extension.pinned { lang.extensions_unpin() } else { lang.extensions_pin() };
+                    let pin_rect = r(row.min.x + 10.0, button_y, 58.0, 24.0);
+                    let pin_resp = ui.interact(pin_rect, ui.scope_id().with(("ext-pin", extension.id.as_str())), Sense::click());
+                    let pin_active = extension.pinned;
+                    painter.rect_filled(
+                        pin_rect,
+                        CornerRadius::same(7),
+                        if pin_active { blend(C_CARD, C_RUST, 0.35) } else if pin_resp.hovered() { C_HOVER } else { C_FIELD },
+                    );
+                    painter.text(pin_rect.center() + vec2(0.0, -0.5), Align2::CENTER_CENTER, pin_label, semibold(10.5), if pin_active || pin_resp.hovered() { C_TEXT } else { C_DIM });
+                    if pin_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if pin_resp.clicked() {
+                        actions.push(UiAction::PinExtension { id: extension.id.clone(), pinned: !pin_active });
+                    }
+                    let configure_rect = r(row.min.x + 73.0, button_y, 92.0, 24.0);
+                    let has_config = extension.configure_path().is_some();
+                    let configure_resp = ui.interact(
+                        configure_rect,
+                        ui.scope_id().with(("ext-config", extension.id.as_str())),
+                        if has_config { Sense::click() } else { Sense::hover() },
+                    );
+                    if has_config {
+                        painter.rect_filled(configure_rect, CornerRadius::same(7), if configure_resp.hovered() { C_HOVER } else { C_FIELD });
+                    }
+                    painter.text(
+                        configure_rect.center() + vec2(0.0, -0.5),
+                        Align2::CENTER_CENTER,
+                        lang.extensions_configure(),
+                        semibold(10.5),
+                        if !has_config { Color32::from_rgba_unmultiplied(104, 118, 138, 110) } else if configure_resp.hovered() { C_TEXT } else { C_DIM },
+                    );
+                    if has_config && configure_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if has_config && configure_resp.clicked() {
+                        actions.push(UiAction::OpenExtension { id: extension.id.clone(), popup_only: false });
+                    }
+                    let remove_rect = r(row.min.x + 170.0, button_y, 90.0, 24.0);
+                    let remove_resp = ui.interact(remove_rect, ui.scope_id().with(("ext-remove-panel", extension.id.as_str())), Sense::click());
+                    painter.rect_filled(
+                        remove_rect,
+                        CornerRadius::same(7),
+                        if remove_resp.hovered() { Color32::from_rgba_unmultiplied(233, 101, 59, 46) } else { C_FIELD },
+                    );
+                    painter.text(
+                        remove_rect.center() + vec2(0.0, -0.5),
+                        Align2::CENTER_CENTER,
+                        lang.extensions_uninstall(),
+                        semibold(10.5),
+                        if remove_resp.hovered() { Color32::from_rgb(255, 180, 164) } else { C_DIM },
+                    );
+                    if remove_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if remove_resp.clicked() {
+                        actions.push(UiAction::RemoveExtension { id: extension.id.clone() });
+                    }
+                    y += row_height;
+                }
+                if visible < extensions_list.len() {
+                    painter.text(
+                        origin + vec2(inner_x, y + 6.0),
+                        Align2::LEFT_CENTER,
+                        format!("+{} · {}", extensions_list.len() - visible, lang.settings()),
+                        font(11.0),
+                        C_FAINT,
+                    );
+                }
+            }
+        }
+
+        // ── Account panel ────────────────────────────────────────────────────
+        if self.account_open {
+            let panel_x = w - MENU_PANEL_WIDTH;
+            let top = BASE_CHROME_HEIGHT;
+            painter.rect_filled(r(panel_x, top, MENU_PANEL_WIDTH, (h - top).max(0.0)), 0.0, C_PANEL);
+            painter.line_segment(
+                [origin + vec2(panel_x + 0.5, top), origin + vec2(panel_x + 0.5, h)],
+                Stroke::new(1.0, C_BORDER),
+            );
+            let pad = 16.0;
+            let inner_x = panel_x + pad;
+            let inner_w = MENU_PANEL_WIDTH - pad * 2.0;
+            let mut y = top + 20.0;
+            let linked = browser.google_linked();
+            let avatar = pos2(origin.x + inner_x + 24.0, origin.y + y + 22.0);
+            painter.circle_filled(avatar, 24.0, if linked { Color32::from_rgb(66, 133, 244) } else { C_CARD });
+            painter.circle_stroke(avatar, 24.0, Stroke::new(1.0, if linked { Color32::from_rgb(138, 180, 248) } else { C_BORDER }));
+            painter.text(avatar + vec2(0.0, -1.0), Align2::CENTER_CENTER, "G", bold(22.0), if linked { Color32::WHITE } else { C_DIM });
+            painter.text(
+                pos2(avatar.x + 34.0, avatar.y - 9.0),
+                Align2::LEFT_CENTER,
+                lang.account_title(),
+                semibold(15.0),
+                C_TEXT,
+            );
+            painter.text(
+                pos2(avatar.x + 34.0, avatar.y + 10.0),
+                Align2::LEFT_CENTER,
+                if linked { lang.account_linked() } else { lang.account_sign_in() },
+                font(11.5),
+                if linked { C_GREEN } else { C_DIM },
+            );
+            y += 66.0;
+            let desc = if linked { lang.account_linked_desc() } else { lang.account_desc() };
+            let galley = painter.layout(desc.to_owned(), font(12.5), C_DIM, inner_w);
+            let desc_h = galley.size().y;
+            painter.galley(origin + vec2(inner_x, y), galley, C_DIM);
+            y += desc_h + 16.0;
+            if linked {
+                let open_rect = r(inner_x, y, inner_w, 40.0);
+                let open_resp = ui.interact(open_rect, ui.scope_id().with("account-open"), Sense::click());
+                painter.rect_filled(open_rect, CornerRadius::same(11), if open_resp.hovered() { C_HOVER } else { C_CARD });
+                painter.rect_stroke(open_rect, CornerRadius::same(11), Stroke::new(1.0, C_BORDER), StrokeKind::Inside);
+                painter.text(open_rect.center() + vec2(0.0, -0.5), Align2::CENTER_CENTER, lang.account_open(), semibold(12.5), C_TEXT);
+                if open_resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if open_resp.clicked() {
+                    actions.push(UiAction::OpenAccountPage);
+                }
+                y += 50.0;
+                let out_rect = r(inner_x, y, inner_w, 40.0);
+                let out_resp = ui.interact(out_rect, ui.scope_id().with("account-signout"), Sense::click());
+                painter.rect_filled(out_rect, CornerRadius::same(11), if out_resp.hovered() { Color32::from_rgba_unmultiplied(233, 101, 59, 40) } else { C_CARD });
+                painter.rect_stroke(out_rect, CornerRadius::same(11), Stroke::new(1.0, if out_resp.hovered() { blend(C_CARD, C_RUST, 0.7) } else { C_BORDER_SOFT }), StrokeKind::Inside);
+                painter.text(out_rect.center() + vec2(0.0, -0.5), Align2::CENTER_CENTER, lang.account_sign_out(), semibold(12.5), if out_resp.hovered() { Color32::from_rgb(255, 180, 164) } else { C_TEXT });
+                if out_resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if out_resp.clicked() {
+                    actions.push(UiAction::GoogleLogout);
+                }
+                y += 54.0;
+            } else {
+                let in_rect = r(inner_x, y, inner_w, 42.0);
+                let in_resp = ui.interact(in_rect, ui.scope_id().with("account-signin"), Sense::click());
+                painter.rect_filled(in_rect, CornerRadius::same(11), if in_resp.hovered() { Color32::from_rgb(84, 148, 248) } else { Color32::from_rgb(66, 133, 244) });
+                painter.text(in_rect.center() + vec2(0.0, -0.5), Align2::CENTER_CENTER, lang.account_sign_in(), semibold(13.0), Color32::WHITE);
+                if in_resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if in_resp.clicked() {
+                    actions.push(UiAction::GoogleSignIn);
+                }
+                y += 56.0;
+            }
+            painter.line_segment(
+                [origin + vec2(inner_x, y), origin + vec2(inner_x + inner_w, y)],
+                Stroke::new(1.0, C_BORDER_SOFT),
+            );
+            y += 12.0;
+            let note = painter.layout(lang.account_note().to_owned(), font(11.0), C_FAINT, inner_w);
+            painter.galley(origin + vec2(inner_x, y), note, C_FAINT);
         }
 
         // ── Loading bar ──────────────────────────────────────────────────────
@@ -1263,6 +1765,7 @@ enum Icon {
     Download,
     Settings,
     Shield,
+    Puzzle,
 }
 
 fn draw_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Color32, width: f32) {
@@ -1422,6 +1925,13 @@ fn draw_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Colo
                     stroke,
                 );
             }
+        }
+        Icon::Puzzle => {
+            let body = Rect::from_center_size(pt(0.0, 0.12), vec2(1.05 * s, 1.05 * s));
+            painter.rect_stroke(body, CornerRadius::same((0.2 * s) as u8), stroke, StrokeKind::Middle);
+            painter.circle_stroke(pt(0.0, -0.42), 0.22 * s, stroke);
+            painter.circle_stroke(pt(0.55, 0.12), 0.22 * s, stroke);
+            painter.circle_stroke(pt(-0.26, 0.64), 0.22 * s, stroke);
         }
         Icon::Shield => {
             painter.add(Shape::closed_line(

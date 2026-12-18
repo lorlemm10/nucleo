@@ -4,6 +4,33 @@ use std::path::{Path, PathBuf};
 use crate::engines::EngineId;
 use crate::i18n::Language;
 
+/// Forced color theme for every web page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageTheme {
+    Auto,
+    Light,
+    Dark,
+}
+
+impl PageTheme {
+    pub fn id(self) -> &'static str {
+        match self {
+            PageTheme::Auto => "auto",
+            PageTheme::Light => "light",
+            PageTheme::Dark => "dark",
+        }
+    }
+
+    pub fn from_id(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" | "automatic" | "automatico" | "automático" | "system" => Some(PageTheme::Auto),
+            "light" | "claro" | "white" => Some(PageTheme::Light),
+            "dark" | "oscuro" | "black" => Some(PageTheme::Dark),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub engine: EngineId,
@@ -13,6 +40,9 @@ pub struct Config {
     /// `""` for the default look, `color:#rrggbb` for a solid color or
     /// `image:<file>` for a photo in the `backgrounds` data folder.
     pub start_background: String,
+    pub page_theme: PageTheme,
+    /// Extension ids shown as quick buttons in the toolbar.
+    pub pinned_extensions: Vec<String>,
 }
 
 impl Default for Config {
@@ -23,8 +53,26 @@ impl Default for Config {
             hardware_acceleration: true,
             adblock: true,
             start_background: String::new(),
+            page_theme: PageTheme::Auto,
+            pinned_extensions: Vec::new(),
         }
     }
+}
+
+/// Extension ids are 32 letters in the a-p range.
+pub fn valid_extension_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
+}
+
+fn parse_pinned(value: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in value.split(',') {
+        let id = item.trim().to_string();
+        if valid_extension_id(&id) && !out.contains(&id) && out.len() < 4 {
+            out.push(id);
+        }
+    }
+    out
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -135,6 +183,14 @@ pub fn parse(text: &str) -> Config {
             "start_background" | "background" | "fondo" => {
                 config.start_background = normalize_background(value);
             }
+            "page_theme" | "theme" | "tema" | "modo" => {
+                if let Some(theme) = PageTheme::from_id(value) {
+                    config.page_theme = theme;
+                }
+            }
+            "pinned_extensions" | "extensions_pinned" => {
+                config.pinned_extensions = parse_pinned(value);
+            }
             _ => {}
         }
     }
@@ -143,12 +199,14 @@ pub fn parse(text: &str) -> Config {
 
 pub fn serialize(config: &Config) -> String {
     format!(
-        "engine={}\nlanguage={}\nhardware_acceleration={}\nadblock={}\nstart_background={}\n",
+        "engine={}\nlanguage={}\nhardware_acceleration={}\nadblock={}\nstart_background={}\npage_theme={}\npinned_extensions={}\n",
         config.engine.id(),
         config.language.id(),
         if config.hardware_acceleration { "on" } else { "off" },
         if config.adblock { "on" } else { "off" },
-        config.start_background
+        config.start_background,
+        config.page_theme.id(),
+        config.pinned_extensions.join(",")
     )
 }
 
@@ -263,6 +321,8 @@ mod tests {
             hardware_acceleration: false,
             adblock: false,
             start_background: "color:#123abc".to_string(),
+            page_theme: PageTheme::Dark,
+            pinned_extensions: vec!["abcdefghijklmnopabcdefghijklmnop".to_string()],
         };
         let text = serialize(&config);
         assert!(text.contains("engine=chrononium"));
@@ -270,7 +330,13 @@ mod tests {
         assert!(text.contains("hardware_acceleration=off"));
         assert!(text.contains("adblock=off"));
         assert!(text.contains("start_background=color:#123abc"));
+        assert!(text.contains("page_theme=dark"));
+        assert!(text.contains("pinned_extensions=abcdefghijklmnopabcdefghijklmnop"));
         assert_eq!(parse(&text), config);
+        assert_eq!(parse("page_theme=claro\n").page_theme, PageTheme::Light);
+        assert_eq!(parse("page_theme=oscuro\n").page_theme, PageTheme::Dark);
+        assert_eq!(parse("page_theme=auto\n").page_theme, PageTheme::Auto);
+        assert!(parse("pinned_extensions=bad,ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP\n").pinned_extensions.is_empty());
     }
 
     #[test]

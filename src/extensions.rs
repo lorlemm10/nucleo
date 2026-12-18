@@ -1,14 +1,15 @@
 //! Chrome / Edge extension management on top of WebView2's browser extension
-//! API (`ICoreWebView2Profile7`). Unpacked folders and `.crx` files are
-//! supported; the extension engine handles content scripts and background
-//! pages.
+//! API (`ICoreWebView2Profile7`). Unpacked folders, `.crx` files and direct
+//! installs from the Chrome Web Store and Microsoft Edge Add-ons are supported.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::process::Command;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use url::Url;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2_13, ICoreWebView2BrowserExtension, ICoreWebView2Profile7,
 };
@@ -20,13 +21,42 @@ use webview2_com::{
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 
 use crate::config;
+use crate::http;
 use crate::json;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionInfo {
     pub id: String,
     pub name: String,
+    pub version: String,
     pub enabled: bool,
+    pub pinned: bool,
+    /// Relative page inside the extension, e.g. `options.html`.
+    pub options_page: Option<String>,
+    /// Relative action popup page, e.g. `popup.html`.
+    pub popup: Option<String>,
+}
+
+impl ExtensionInfo {
+    /// Page opened by "Configure": options page first, then the action popup.
+    pub fn configure_path(&self) -> Option<&str> {
+        self.options_page.as_deref().or(self.popup.as_deref())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Store {
+    Chrome,
+    Edge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreExtension {
+    pub store: Store,
+    pub id: String,
+    /// The store page the user is looking at.
+    pub page_url: String,
+    pub name: Option<String>,
 }
 
 const UNSUPPORTED: &str =
@@ -56,7 +86,11 @@ fn read_extension(extension: &ICoreWebView2BrowserExtension) -> Result<Extension
         Ok(ExtensionInfo {
             id: id.clone(),
             name: if name.trim().is_empty() { id } else { name },
+            version: String::new(),
             enabled: enabled.as_bool(),
+            pinned: false,
+            options_page: None,
+            popup: None,
         })
     }
 }
@@ -94,13 +128,113 @@ const BUILTIN_EXTENSIONS: [&str; 2] = [
     "dgiklkfkllikcanfonkcabmbdfmgleag",
 ];
 
-pub fn list(raw: &ICoreWebView2) -> Result<Vec<ExtensionInfo>, String> {
+// ── Folder registry ──────────────────────────────────────────────────────────
+
+fn extensions_root() -> Option<PathBuf> {
+    config::data_file("Extensions")
+}
+
+fn registry_path() -> Option<PathBuf> {
+    config::data_file("extension_folders.txt")
+}
+
+fn load_registry() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(path) = registry_path() else {
+        return map;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return map;
+    };
+    for line in text.lines() {
+        if let Some((id, folder)) = line.split_once('\t') {
+            if config::valid_extension_id(id) && !folder.trim().is_empty() {
+                map.insert(id.to_string(), folder.trim().to_string());
+            }
+        }
+    }
+    map
+}
+
+fn save_registry(map: &HashMap<String, String>) {
+    let Some(path) = registry_path() else {
+        return;
+    };
+    if map.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let mut text = String::new();
+    let mut entries: Vec<(&String, &String)> = map.iter().collect();
+    entries.sort();
+    for (id, folder) in entries {
+        text.push_str(&format!("{id}\t{folder}\n"));
+    }
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    let _ = std::fs::write(path, text);
+}
+
+fn set_registered_folder(id: &str, folder: &Path) {
+    let mut map = load_registry();
+    map.insert(id.to_string(), folder.to_string_lossy().into_owned());
+    save_registry(&map);
+}
+
+fn remove_registered_folder(id: &str) -> Option<PathBuf> {
+    let mut map = load_registry();
+    let folder = map.remove(id).map(PathBuf::from);
+    save_registry(&map);
+    folder
+}
+
+// ── Manifest metadata ────────────────────────────────────────────────────────
+
+fn manifest_metadata(_folder: &Path, manifest: &str) -> (String, Option<String>, Option<String>) {
+    let version = json::string_field(manifest, "version").unwrap_or_default();
+    let mut options = json::string_field(manifest, "options_page");
+    if options.is_none() {
+        if let Some(index) = manifest.find("\"options_ui\"") {
+            options = json::string_field(&manifest[index..], "page");
+        }
+    }
+    let popup = json::string_field(manifest, "default_popup");
+    let clean = |value: Option<String>| -> Option<String> {
+        value.and_then(|page| {
+            let page = page.trim().trim_start_matches('/').to_string();
+            if page.is_empty() || page.contains("..") || page.starts_with("http:") || page.starts_with("https:") {
+                None
+            } else {
+                Some(page)
+            }
+        })
+    };
+    (version, clean(options), clean(popup))
+}
+
+pub fn list(raw: &ICoreWebView2, pinned: &[String]) -> Result<Vec<ExtensionInfo>, String> {
+    let registry = load_registry();
     let mut out = Vec::new();
     for extension in extension_objects(raw)? {
-        let info = read_extension(&extension)?;
-        if !BUILTIN_EXTENSIONS.contains(&info.id.as_str()) {
-            out.push(info);
+        let mut info = read_extension(&extension)?;
+        if BUILTIN_EXTENSIONS.contains(&info.id.as_str()) {
+            continue;
         }
+        info.pinned = pinned.contains(&info.id);
+        if let Some(folder) = registry.get(&info.id).map(PathBuf::from) {
+            if let Ok(manifest) = std::fs::read_to_string(folder.join("manifest.json")) {
+                let (version, options, popup) = manifest_metadata(&folder, &manifest);
+                if !version.is_empty() {
+                    info.version = version;
+                }
+                info.options_page = options;
+                info.popup = popup;
+                let localized = manifest_display_name(&folder, &manifest);
+                if !localized.trim().is_empty() {
+                    info.name = localized;
+                }
+            }
+        }
+        out.push(info);
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Ok(out)
@@ -126,13 +260,45 @@ pub fn set_enabled(raw: &ICoreWebView2, id: &str, enabled: bool) -> Result<(), S
     .map_err(|error| error.to_string())
 }
 
+/// Remove an extension and every file Núcleo created for it: the unpacked
+/// folder in `%APPDATA%\Nucleo\Extensions`, its registry entry and its
+/// WebView2 extension storage.
 pub fn remove(raw: &ICoreWebView2, id: &str) -> Result<(), String> {
     let extension = find_extension(raw, id)?;
     BrowserExtensionRemoveCompletedHandler::wait_for_async_operation(
         Box::new(move |handler| unsafe { extension.Remove(&handler).map_err(Into::into) }),
         Box::new(|status| status),
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    if let Some(folder) = remove_registered_folder(id) {
+        let root = extensions_root().and_then(|root| std::fs::canonicalize(root).ok());
+        let inside_ours = match (&root, std::fs::canonicalize(&folder)) {
+            (Some(root), Ok(canonical)) => canonical.starts_with(root),
+            _ => false,
+        };
+        if inside_ours {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+    }
+    if let Some(root) = extensions_root() {
+        // Only removes the folder when it is empty (no other extensions).
+        let _ = std::fs::remove_dir(root);
+    }
+    let profile_default = config::webview_data_dir().join("EBWebView").join("Default");
+    let _ = std::fs::remove_dir_all(profile_default.join("Local Extension Settings").join(id));
+    let _ = std::fs::remove_dir_all(profile_default.join("Sync Extension Settings").join(id));
+    let _ = std::fs::remove_dir_all(profile_default.join("Managed Extension Settings").join(id));
+    let _ = std::fs::remove_dir_all(
+        profile_default
+            .join("IndexedDB")
+            .join(format!("chrome-extension_{id}_0.indexeddb.leveldb")),
+    );
+    let _ = std::fs::remove_dir_all(
+        profile_default
+            .join("IndexedDB")
+            .join(format!("chrome-extension_{id}_0.indexeddb.blob")),
+    );
+    Ok(())
 }
 
 pub fn validate_folder(folder: &Path) -> Result<String, String> {
@@ -170,7 +336,31 @@ fn manifest_display_name(folder: &Path, manifest: &str) -> String {
     }
 }
 
-pub fn install_folder(raw: &ICoreWebView2, folder: &Path) -> Result<ExtensionInfo, String> {
+fn copy_dir_all(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = destination.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn timestamp() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0)
+}
+
+/// Add an unpacked extension folder that already lives inside Núcleo's
+/// Extensions folder.
+fn add_unpacked(raw: &ICoreWebView2, folder: &Path) -> Result<ExtensionInfo, String> {
     let manifest_name = validate_folder(folder)?;
     let profile = profile7(raw)?;
     let folder = std::fs::canonicalize(folder).map_err(|error| error.to_string())?;
@@ -199,10 +389,37 @@ pub fn install_folder(raw: &ICoreWebView2, folder: &Path) -> Result<ExtensionInf
         .clone()
         .ok_or_else(|| "The extension could not be installed.".to_string())?;
     let mut info = read_extension(&extension)?;
+    let manifest_text = std::fs::read_to_string(folder.join("manifest.json")).unwrap_or_default();
+    let (version, options, popup) = manifest_metadata(&folder, &manifest_text);
+    info.version = version;
+    info.options_page = options;
+    info.popup = popup;
     if info.name.trim().is_empty() || info.name == info.id {
         info.name = manifest_name;
     }
     Ok(info)
+}
+
+/// Copy a user-picked extension folder into Núcleo's data folder, install it
+/// and remember where it lives so it can be cleaned up on removal.
+pub fn install_folder(raw: &ICoreWebView2, source: &Path) -> Result<ExtensionInfo, String> {
+    let manifest_name = validate_folder(source)?;
+    let root = extensions_root().ok_or_else(|| "No data folder available.".to_string())?;
+    let destination = root.join(format!("{}-{}", slug(&manifest_name), timestamp()));
+    copy_dir_all(source, &destination).map_err(|error| format!("Could not copy the extension: {error}"))?;
+    match add_unpacked(raw, &destination) {
+        Ok(mut info) => {
+            set_registered_folder(&info.id, &destination);
+            if info.name.trim().is_empty() || info.name == info.id {
+                info.name = manifest_name;
+            }
+            Ok(info)
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&destination);
+            Err(error)
+        }
+    }
 }
 
 fn crx_payload_offset(bytes: &[u8]) -> Result<usize, String> {
@@ -256,34 +473,22 @@ fn system_tar() -> PathBuf {
         .join("tar.exe")
 }
 
-/// Install a `.crx` (downloaded from the Chrome Web Store or another source)
-/// by stripping its header and unpacking the ZIP payload into Núcleo's data
-/// folder, then adding it as an unpacked extension.
-pub fn install_crx(raw: &ICoreWebView2, crx: &Path) -> Result<ExtensionInfo, String> {
-    const MAX_CRX_SIZE: u64 = 50 * 1024 * 1024;
-    let metadata = std::fs::metadata(crx).map_err(|error| error.to_string())?;
-    if metadata.len() > MAX_CRX_SIZE {
-        return Err("The extension file is too large (maximum 50 MB).".to_string());
-    }
-    let bytes = std::fs::read(crx).map_err(|error| error.to_string())?;
-    let offset = crx_payload_offset(&bytes)?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-    let stem = crx
-        .file_stem()
-        .map(|name| slug(&name.to_string_lossy()))
-        .unwrap_or_else(|| "extension".to_string());
-    let root = config::data_file("Extensions")
-        .ok_or_else(|| "No data folder available.".to_string())?;
-    let destination = root.join(format!("{stem}-{stamp}"));
+/// Strip the CRX header, unpack the ZIP payload into Núcleo's Extensions
+/// folder and return the folder that holds manifest.json.
+fn unpack_crx(bytes: &[u8], stem: &str) -> Result<PathBuf, String> {
+    let offset = crx_payload_offset(bytes)?;
+    let root = extensions_root().ok_or_else(|| "No data folder available.".to_string())?;
+    let stamp = timestamp();
+    let destination = root.join(format!("{}-{stamp}", slug(stem)));
     std::fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
     let temporary_zip = std::env::temp_dir().join(format!(
         "nucleo-crx-{}-{stamp}.zip",
         std::process::id()
     ));
-    std::fs::write(&temporary_zip, &bytes[offset..]).map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::write(&temporary_zip, &bytes[offset..]) {
+        let _ = std::fs::remove_dir_all(&destination);
+        return Err(error.to_string());
+    }
     let status = Command::new(system_tar())
         .arg("-xf")
         .arg(&temporary_zip)
@@ -302,8 +507,6 @@ pub fn install_crx(raw: &ICoreWebView2, crx: &Path) -> Result<ExtensionInfo, Str
             return Err(format!("Could not start the extractor: {error}"));
         }
     }
-    // Extensions usually pack manifest.json at the archive root; some pack
-    // everything inside one top-level folder.
     let mut manifest_folder = destination.clone();
     if !manifest_folder.join("manifest.json").is_file() {
         if let Ok(entries) = std::fs::read_dir(&destination) {
@@ -317,13 +520,155 @@ pub fn install_crx(raw: &ICoreWebView2, crx: &Path) -> Result<ExtensionInfo, Str
             }
         }
     }
-    match install_folder(raw, &manifest_folder) {
-        Ok(info) => Ok(info),
+    if !manifest_folder.join("manifest.json").is_file() {
+        let _ = std::fs::remove_dir_all(&destination);
+        return Err(INVALID_MANIFEST.to_string());
+    }
+    Ok(destination)
+}
+
+/// Install a CRX/ZIP file from disk.
+pub fn install_crx(raw: &ICoreWebView2, crx: &Path) -> Result<ExtensionInfo, String> {
+    const MAX_CRX_SIZE: u64 = 50 * 1024 * 1024;
+    let metadata = std::fs::metadata(crx).map_err(|error| error.to_string())?;
+    if metadata.len() > MAX_CRX_SIZE {
+        return Err("The extension file is too large (maximum 50 MB).".to_string());
+    }
+    let bytes = std::fs::read(crx).map_err(|error| error.to_string())?;
+    let stem = crx
+        .file_stem()
+        .map(|name| slug(&name.to_string_lossy()))
+        .unwrap_or_else(|| "extension".to_string());
+    install_crx_bytes(raw, &bytes, &stem)
+}
+
+/// Install a CRX/ZIP package from memory (store downloads and test files).
+pub fn install_crx_bytes(raw: &ICoreWebView2, bytes: &[u8], stem: &str) -> Result<ExtensionInfo, String> {
+    if bytes.len() > 50 * 1024 * 1024 {
+        return Err("The extension is too large (maximum 50 MB).".to_string());
+    }
+    let destination = unpack_crx(bytes, stem)?;
+    let mut manifest_folder = destination.clone();
+    if !manifest_folder.join("manifest.json").is_file() {
+        if let Ok(entries) = std::fs::read_dir(&destination) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() && path.join("manifest.json").is_file() {
+                    manifest_folder = path;
+                    break;
+                }
+            }
+        }
+    }
+    // Some packages wrap everything in one top-level folder. Move its files
+    // up so the registered folder is the one that holds manifest.json.
+    if manifest_folder != destination {
+        if let Ok(entries) = std::fs::read_dir(&manifest_folder) {
+            for entry in entries.flatten() {
+                let target = destination.join(entry.file_name());
+                if !target.exists() {
+                    let _ = std::fs::rename(entry.path(), target);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&manifest_folder);
+        manifest_folder = destination.clone();
+    }
+    match add_unpacked(raw, &manifest_folder) {
+        Ok(mut info) => {
+            set_registered_folder(&info.id, &destination);
+            if info.name.trim().is_empty() || info.name == info.id {
+                if let Ok(manifest) = std::fs::read_to_string(manifest_folder.join("manifest.json")) {
+                    info.name = manifest_display_name(&manifest_folder, &manifest);
+                }
+            }
+            Ok(info)
+        }
         Err(error) => {
             let _ = std::fs::remove_dir_all(&destination);
             Err(error)
         }
     }
+}
+
+// ── Chrome Web Store and Edge Add-ons ───────────────────────────────────────
+
+/// Extract the extension id from a Chrome Web Store or Edge Add-ons detail
+/// page URL. Returns `None` for any other page.
+pub fn store_extension_from_url(url: &str) -> Option<StoreExtension> {
+    let parsed = Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let segments: Vec<&str> = parsed
+        .path_segments()
+        .map(|parts| parts.filter(|part| !part.is_empty()).collect())
+        .unwrap_or_default();
+    let (store, name, is_store_page) = if host == "chromewebstore.google.com" {
+        (Store::Chrome, "Google Chrome Web Store", segments.first() == Some(&"detail"))
+    } else if host == "chrome.google.com" && segments.first() == Some(&"webstore") {
+        (Store::Chrome, "Google Chrome Web Store", segments.get(1) == Some(&"detail"))
+    } else if host == "microsoftedge.microsoft.com"
+        && segments.first() == Some(&"addons")
+        && segments.get(1) == Some(&"detail")
+    {
+        (Store::Edge, "Microsoft Edge Add-ons", true)
+    } else {
+        return None;
+    };
+    if !is_store_page {
+        return None;
+    }
+    let id = segments
+        .iter()
+        .rev()
+        .find(|segment| config::valid_extension_id(&segment.to_ascii_lowercase()))?
+        .to_ascii_lowercase();
+    Some(StoreExtension {
+        store,
+        id,
+        page_url: url.to_string(),
+        name: Some(name.to_string()),
+    })
+}
+
+/// Official update-service URL that returns the CRX package for an extension.
+pub fn store_crx_url(store: Store, id: &str) -> String {
+    match store {
+        Store::Chrome => format!(
+            "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=140.0.0.0&acceptformat=crx2,crx3&x=id%3D{id}%26installsource%3Dondemand%26uc"
+        ),
+        Store::Edge => format!(
+            "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&x=id%3D{id}%26installsource%3Dondemand%26uc"
+        ),
+    }
+}
+
+/// Download and install an extension straight from its store page: no folder
+/// and no `.crx` file from the user are needed.
+pub fn install_from_store(raw: &ICoreWebView2, store: Store, id: &str) -> Result<ExtensionInfo, String> {
+    if !config::valid_extension_id(id) {
+        return Err("The extension id is not valid.".to_string());
+    }
+    if BUILTIN_EXTENSIONS.contains(&id) {
+        return Err("This extension is built into the browser.".to_string());
+    }
+    let url = store_crx_url(store, id);
+    let bytes = http::get(&url, 50 * 1024 * 1024)?;
+    if bytes.is_empty() {
+        return Err("The store returned an empty file.".to_string());
+    }
+    install_crx_bytes(raw, &bytes, id)
+}
+
+/// URL of a page inside an installed extension.
+pub fn extension_page_url(id: &str, relative: &str) -> Option<String> {
+    if !config::valid_extension_id(id) {
+        return None;
+    }
+    let page = relative.trim().trim_start_matches('/');
+    if page.is_empty() || page.contains("..") {
+        return None;
+    }
+    Some(format!("chrome-extension://{id}/{page}"))
 }
 
 #[cfg(test)]
@@ -372,5 +717,41 @@ mod tests {
         assert!(validate_folder(&empty).is_err());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn reads_manifest_metadata() {
+        let manifest = r#"{"manifest_version":3,"name":"Test","version":"2.5.1","action":{"default_popup":"popup.html","default_icon":"icon.png"},"options_ui":{"page":"options.html","open_in_tab":true}}"#;
+        let (version, options, popup) = manifest_metadata(Path::new("C:/x"), manifest);
+        assert_eq!(version, "2.5.1");
+        assert_eq!(options.as_deref(), Some("options.html"));
+        assert_eq!(popup.as_deref(), Some("popup.html"));
+        let (_, options, popup) = manifest_metadata(Path::new("C:/x"), r#"{"version":"1","options_page":"/prefs.html"}"#);
+        assert_eq!(options.as_deref(), Some("prefs.html"));
+        assert_eq!(popup, None);
+    }
+
+    #[test]
+    fn parses_store_pages_and_builds_crx_urls() {
+        let chrome = store_extension_from_url(
+            "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh?hl=es",
+        )
+        .unwrap();
+        assert_eq!(chrome.store, Store::Chrome);
+        assert_eq!(chrome.id, "eimadpbcbfnmbkopoojfekhnkhdbieeh");
+        let edge = store_extension_from_url(
+            "https://microsoftedge.microsoft.com/addons/detail/ublock-origin/odfafepnkmbhccpbejgmiehpchacaeak",
+        )
+        .unwrap();
+        assert_eq!(edge.store, Store::Edge);
+        assert_eq!(edge.id, "odfafepnkmbhccpbejgmiehpchacaeak");
+        assert!(store_extension_from_url("https://chromewebstore.google.com/").is_none());
+        assert!(store_extension_from_url("https://example.com/detail/eimadpbcbfnmbkopoojfekhnkhdbieeh").is_none());
+        assert!(store_crx_url(Store::Chrome, &chrome.id).contains("clients2.google.com/service/update2/crx"));
+        assert!(store_crx_url(Store::Edge, &edge.id).contains("edge.microsoft.com/extensionwebstorebase/v1/crx"));
+        assert_eq!(
+            extension_page_url(&chrome.id, "options.html").as_deref(),
+            Some("chrome-extension://eimadpbcbfnmbkopoojfekhnkhdbieeh/options.html")
+        );
     }
 }

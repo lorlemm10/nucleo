@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
 mod adblock;
 mod base64;
 mod browser;
@@ -10,13 +11,16 @@ mod downloads;
 mod engines;
 mod extensions;
 mod history;
+mod http;
 mod i18n;
 mod json;
 mod pages;
 mod sqlite;
 mod start_page;
 mod sync;
+mod theme;
 mod ui;
+mod vault;
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -365,6 +369,79 @@ impl App {
                     browser.set_adblock(enabled);
                     config::save(&browser.config());
                 }
+                UiAction::RefreshExtensions => browser.refresh_extensions(),
+                UiAction::RefreshAccount => browser.refresh_google_account(),
+                UiAction::PinExtension { id, pinned } => {
+                    if browser.pin_extension(&id, pinned) {
+                        config::save(&browser.config());
+                    }
+                }
+                UiAction::RemoveExtension { id } => {
+                    let keep_extensions = ui.extensions_open;
+                    browser.remove_extension(&id);
+                    config::save(&browser.config());
+                    ui.sync_to_active(browser);
+                    ui.extensions_open = keep_extensions;
+                    browser.update_history_flags();
+                }
+                UiAction::InstallStore { store, id } => {
+                    browser.install_store_extension(store, &id);
+                }
+                UiAction::OpenExtension { id, popup_only } => {
+                    if let Some(url) = browser.extension_url(&id, popup_only) {
+                        ui.close_overlays();
+                        browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                        match browser.create_tab(window, NewTabContent::Url(url), proxy, true) {
+                            Ok(_) => {
+                                ui.sync_to_active(browser);
+                                browser.update_history_flags();
+                                browser.focus_active();
+                                browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                            }
+                            Err(error) => eprintln!("{error}"),
+                        }
+                    }
+                }
+                UiAction::GoogleSignIn => {
+                    ui.close_overlays();
+                    browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                    match browser.create_tab(
+                        window,
+                        NewTabContent::Url(crate::account::GOOGLE_SIGN_IN_URL.to_string()),
+                        proxy,
+                        true,
+                    ) {
+                        Ok(_) => {
+                            ui.sync_to_active(browser);
+                            browser.update_history_flags();
+                            browser.focus_active();
+                            browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                        }
+                        Err(error) => eprintln!("{error}"),
+                    }
+                }
+                UiAction::OpenAccountPage => {
+                    ui.close_overlays();
+                    browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                    match browser.create_tab(
+                        window,
+                        NewTabContent::Url(crate::account::GOOGLE_ACCOUNT_URL.to_string()),
+                        proxy,
+                        true,
+                    ) {
+                        Ok(_) => {
+                            ui.sync_to_active(browser);
+                            browser.update_history_flags();
+                            browser.focus_active();
+                            browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                        }
+                        Err(error) => eprintln!("{error}"),
+                    }
+                }
+                UiAction::GoogleLogout => {
+                    browser.google_logout();
+                    browser.refresh_google_account();
+                }
                 UiAction::FocusContent => {
                     ui.editing = false;
                     browser.focus_active();
@@ -547,8 +624,42 @@ impl App {
                     browser.focus_active();
                 }
             }
+            BrowserEvent::SetPageTheme { theme } => {
+                if browser.page_theme() != theme {
+                    browser.set_page_theme(theme);
+                    config::save(&browser.config());
+                }
+                if !ui.editing && on_internal(browser, TabKind::Settings) {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::VaultDeleteLogin { id } => {
+                browser.delete_vault_login(id);
+                if !ui.editing && on_internal(browser, TabKind::Settings) {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::VaultDeletePersonal { id } => {
+                browser.delete_vault_personal(id);
+                if !ui.editing && on_internal(browser, TabKind::Settings) {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::VaultClear => {
+                browser.clear_vault();
+                if !ui.editing && on_internal(browser, TabKind::Settings) {
+                    browser.focus_active();
+                }
+            }
             BrowserEvent::SettingsTab { tab } => {
                 browser.set_settings_tab(tab);
+                if tab == pages::SettingsTab::Extensions || tab == pages::SettingsTab::Vault {
+                    browser.refresh_extensions();
+                    if !ui.editing && on_internal(browser, TabKind::Settings) {
+                        browser.reload_internal(&[TabKind::Settings]);
+                        browser.focus_active();
+                    }
+                }
             }
             BrowserEvent::BackgroundColor { color } => {
                 if browser.set_background_color(&color) {
@@ -602,6 +713,9 @@ impl App {
             }
             BrowserEvent::ExtensionRemove { id } => {
                 browser.remove_extension(&id);
+                config::save(&browser.config());
+                ui.sync_to_active(browser);
+                browser.update_history_flags();
                 if on_internal(browser, TabKind::Settings) && !ui.editing {
                     browser.focus_active();
                 }

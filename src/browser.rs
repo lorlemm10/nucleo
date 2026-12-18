@@ -11,17 +11,20 @@ use wry::{
 };
 
 use crate::UserEvent;
+use crate::account;
 use crate::adblock;
-use crate::config::{self, Config};
+use crate::config::{self, Config, PageTheme};
 use crate::dialogs;
 use crate::downloads::{self, DownloadState, Downloads};
 use crate::engines::{EngineId, Target, clean_title, host_title, resolve_target};
-use crate::extensions;
+use crate::extensions::{self, ExtensionInfo, Store, StoreExtension};
 use crate::history::{History, is_web_url, now_unix};
 use crate::i18n::Language;
 use crate::pages::{self, InternalPage, SettingsData, SettingsTab};
 use crate::start_page::start_page_html;
 use crate::sync::{self, BrowserKind, SyncReport};
+use crate::theme;
+use crate::vault::Vault;
 
 /// Base height of the Rust-drawn browser chrome (tab strip + navigation bar).
 pub const BASE_CHROME_HEIGHT: f32 = 98.0;
@@ -104,6 +107,10 @@ pub enum BrowserEvent {
     SetLanguage { language: Language },
     SetHardwareAcceleration { enabled: bool },
     SetAdblock { enabled: bool },
+    SetPageTheme { theme: PageTheme },
+    VaultDeleteLogin { id: u64 },
+    VaultDeletePersonal { id: u64 },
+    VaultClear,
     SettingsTab { tab: SettingsTab },
     BackgroundColor { color: String },
     BackgroundPhoto,
@@ -143,6 +150,12 @@ pub struct Tab {
     /// WebView2 script id of the ad blocker, so it can be removed when the
     /// user turns the blocker off.
     adblock_script_id: Option<String>,
+    /// WebView2 script id of the forced page theme script.
+    theme_script_id: Option<String>,
+    /// A parked tab whose ad blocker state changed while it was suspended.
+    needs_adblock_sync: bool,
+    /// A parked tab whose forced theme changed while it was suspended.
+    needs_theme_sync: bool,
 }
 
 impl Tab {
@@ -243,11 +256,17 @@ pub struct Browser {
     hardware_acceleration: bool,
     adblock_enabled: bool,
     adblock_gate: Arc<AtomicBool>,
+    page_theme: PageTheme,
+    pinned_extensions: Vec<String>,
+    extensions_cache: Vec<ExtensionInfo>,
+    extensions_error: Option<String>,
+    google_linked: bool,
     start_background: String,
     background_notice: Option<String>,
     settings_tab: SettingsTab,
     last_sync: Vec<SyncReport>,
     extension_notice: Option<(bool, String)>,
+    vault: Vault,
     history: History,
     downloads: Downloads,
     blocked: Arc<AtomicU64>,
@@ -276,11 +295,17 @@ impl Browser {
             hardware_acceleration: config.hardware_acceleration,
             adblock_enabled: config.adblock,
             adblock_gate: Arc::new(AtomicBool::new(config.adblock)),
+            page_theme: config.page_theme,
+            pinned_extensions: config.pinned_extensions.clone(),
+            extensions_cache: Vec::new(),
+            extensions_error: None,
+            google_linked: false,
             start_background: config.start_background.clone(),
             background_notice: None,
             settings_tab: SettingsTab::General,
             last_sync: Vec::new(),
             extension_notice: None,
+            vault: Vault::load(),
             history: History::load(),
             downloads: Downloads::load(),
             blocked: Arc::new(AtomicU64::new(0)),
@@ -292,6 +317,8 @@ impl Browser {
             web_context: WebContext::new(Some(data_dir)),
         };
         browser.create_tab(window, NewTabContent::Start, &proxy, false)?;
+        browser.refresh_extensions();
+        browser.refresh_google_account();
         Ok(browser)
     }
 
@@ -331,7 +358,37 @@ impl Browser {
             hardware_acceleration: self.hardware_acceleration,
             adblock: self.adblock_enabled,
             start_background: self.start_background.clone(),
+            page_theme: self.page_theme,
+            pinned_extensions: self.pinned_extensions.clone(),
         }
+    }
+
+    pub fn page_theme(&self) -> PageTheme {
+        self.page_theme
+    }
+
+    pub fn google_linked(&self) -> bool {
+        self.google_linked
+    }
+
+    pub fn extensions_snapshot(&self) -> &[ExtensionInfo] {
+        &self.extensions_cache
+    }
+
+    pub fn extension_notice(&self) -> Option<(bool, &str)> {
+        self.extension_notice
+            .as_ref()
+            .map(|(is_error, message)| (*is_error, message.as_str()))
+    }
+
+    /// Extension from the Chrome Web Store or Edge Add-ons page shown in the
+    /// active tab, if any.
+    pub fn store_candidate(&self) -> Option<StoreExtension> {
+        let tab = self.active_tab()?;
+        if tab.kind != TabKind::Web {
+            return None;
+        }
+        extensions::store_extension_from_url(&tab.url)
     }
 
     /// Number of requests blocked by the native ad blocker in this session.
@@ -369,13 +426,6 @@ impl Browser {
     }
 
     fn settings_data(&self) -> SettingsData {
-        let (extensions_list, extensions_error) = match self.tabs.get(self.active) {
-            Some(tab) => match extensions::list(&tab.webview.webview()) {
-                Ok(list) => (list, None),
-                Err(error) => (Vec::new(), Some(self.language.extensions_error(&error))),
-            },
-            None => (Vec::new(), None),
-        };
         let (extension_message, extension_message_is_error) = match &self.extension_notice {
             Some((is_error, message)) => (Some(message.clone()), *is_error),
             None => (None, false),
@@ -384,13 +434,15 @@ impl Browser {
             language: self.language,
             hardware_acceleration: self.hardware_acceleration,
             adblock_enabled: self.adblock_enabled,
+            page_theme: self.page_theme,
             tab: self.settings_tab,
             sync_sources: sync::sources(),
             sync_reports: self.last_sync.clone(),
-            extensions: extensions_list,
-            extensions_error,
+            extensions: self.extensions_cache.clone(),
+            extensions_error: self.extensions_error.clone(),
             extension_message,
             extension_message_is_error,
+            vault: self.vault.clone(),
         }
     }
 
@@ -416,7 +468,7 @@ impl Browser {
     }
 
     /// Reload the local pages of the given kinds with fresh HTML.
-    fn reload_internal(&mut self, kinds: &[TabKind]) {
+    pub fn reload_internal(&mut self, kinds: &[TabKind]) {
         let mut pages_html: Vec<(TabKind, String)> = Vec::new();
         for kind in kinds {
             if let Some(html) = self.local_html(*kind) {
@@ -451,17 +503,49 @@ impl Browser {
     /// Resume a parked tab and load any local page that changed while it was
     /// hidden.
     fn wake_tab(&mut self, index: usize) {
+        let adblock_enabled = self.adblock_enabled;
+        let page_theme = self.page_theme;
+        let adblock_script = adblock::adblock_script();
+        let theme_script = theme::theme_script(page_theme);
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         tab.wake();
+        // Scripts are registered on a parked tab only after it resumes:
+        // WebView2 can ignore script changes while a WebView is suspended.
+        if tab.needs_adblock_sync {
+            tab.needs_adblock_sync = false;
+            if adblock_enabled {
+                if tab.adblock_script_id.is_none() {
+                    match adblock::add_document_script(&tab.webview, &adblock_script) {
+                        Ok(id) => tab.adblock_script_id = Some(id),
+                        Err(error) => eprintln!("adblock: {error}"),
+                    }
+                }
+            } else if let Some(id) = tab.adblock_script_id.take() {
+                adblock::remove_document_script(&tab.webview, &id);
+            }
+        }
+        if tab.needs_theme_sync {
+            tab.needs_theme_sync = false;
+            if let Some(id) = tab.theme_script_id.take() {
+                adblock::remove_document_script(&tab.webview, &id);
+            }
+            if let Some(script) = &theme_script {
+                match adblock::add_document_script(&tab.webview, script) {
+                    Ok(id) => tab.theme_script_id = Some(id),
+                    Err(error) => eprintln!("theme: {error}"),
+                }
+            }
+            theme::apply_preferred_scheme(&tab.webview, page_theme);
+        }
         if !tab.needs_reload {
             return;
         }
         tab.needs_reload = false;
         let kind = tab.kind;
         if kind == TabKind::Web {
-            // A web tab that was open while the ad blocker changed state.
+            // A web tab that was open while the ad blocker or theme changed.
             let _ = tab.webview.reload();
             tab.loading = true;
             return;
@@ -488,7 +572,8 @@ impl Browser {
         adblock_gate: Arc<AtomicBool>,
         ipc_token: &str,
         hardware_acceleration: bool,
-    ) -> wry::Result<(WebView, Option<String>)> {
+        page_theme: PageTheme,
+    ) -> wry::Result<(WebView, Option<String>, Option<String>)> {
         let p_nav = proxy.clone();
         let p_load = proxy.clone();
         let p_title = proxy.clone();
@@ -592,6 +677,20 @@ impl Browser {
                             "off" | "0" | "false" => Some(BrowserEvent::SetAdblock { enabled: false }),
                             _ => None,
                         }
+                    } else if let Some(value) = message.strip_prefix("theme:") {
+                        config::PageTheme::from_id(value).map(|theme| BrowserEvent::SetPageTheme { theme })
+                    } else if let Some(value) = message.strip_prefix("vault-delete-login:") {
+                        value
+                            .parse::<u64>()
+                            .ok()
+                            .map(|id| BrowserEvent::VaultDeleteLogin { id })
+                    } else if let Some(value) = message.strip_prefix("vault-delete-personal:") {
+                        value
+                            .parse::<u64>()
+                            .ok()
+                            .map(|id| BrowserEvent::VaultDeletePersonal { id })
+                    } else if message == "vault-clear" {
+                        Some(BrowserEvent::VaultClear)
                     } else if let Some(value) = message.strip_prefix("settings-tab:") {
                         SettingsTab::from_id(value).map(|tab| BrowserEvent::SettingsTab { tab })
                     } else if let Some(color) = message.strip_prefix("bg-color:") {
@@ -681,6 +780,17 @@ impl Browser {
         } else {
             None
         };
+        theme::apply_preferred_scheme(&webview, page_theme);
+        let theme_id = match theme::theme_script(page_theme) {
+            Some(script) => match adblock::add_document_script(&webview, &script) {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    eprintln!("theme: {error}");
+                    None
+                }
+            },
+            None => None,
+        };
         // Navigate only after the blocker is attached, so the first page load
         // is filtered too.
         if let Some(url) = initial_url {
@@ -688,7 +798,7 @@ impl Browser {
                 eprintln!("Could not open {url}: {error}");
             }
         }
-        Ok((webview, script_id))
+        Ok((webview, script_id, theme_id))
     }
 
     /// Create a tab. `NewTabContent::Start` opens the local start page.
@@ -747,7 +857,7 @@ impl Browser {
         };
 
         let ipc_token = self.ipc_token.clone();
-        let (webview, adblock_script_id) = Self::build_webview(
+        let (webview, adblock_script_id, theme_script_id) = Self::build_webview(
             window,
             &mut self.web_context,
             id,
@@ -760,6 +870,7 @@ impl Browser {
             self.adblock_gate.clone(),
             &ipc_token,
             self.hardware_acceleration,
+            self.page_theme,
         )
         .map_err(|error| format!("Could not create the web view: {error}"))?;
 
@@ -788,6 +899,9 @@ impl Browser {
             needs_reload: false,
             local_origin: None,
             adblock_script_id,
+            theme_script_id,
+            needs_adblock_sync: false,
+            needs_theme_sync: false,
         });
         self.active = self.tabs.len() - 1;
         Ok(id)
@@ -1031,6 +1145,15 @@ impl Browser {
         let script = adblock::adblock_script();
         let active_id = self.active_id();
         for tab in &mut self.tabs {
+            if tab.kind == TabKind::Web && Some(tab.id) != active_id {
+                // Inactive web tabs are parked (suspended). WebView2 may
+                // ignore script changes while suspended, so sync the tab
+                // after it resumes and reload it then. The network gate is
+                // already updated for every tab through `adblock_gate`.
+                tab.needs_adblock_sync = true;
+                tab.needs_reload = true;
+                continue;
+            }
             if enabled {
                 if tab.adblock_script_id.is_none() {
                     match adblock::add_document_script(&tab.webview, &script) {
@@ -1048,10 +1171,45 @@ impl Browser {
                     );
                 }
             }
-            // Inactive web tabs are parked and reload when selected again, so
-            // every open page picks up the new blocker state.
+        }
+        match self.active_tab().map(|tab| tab.kind) {
+            Some(TabKind::Web) => self.reload_active(),
+            Some(TabKind::Settings) => self.reload_internal(&[TabKind::Settings]),
+            _ => {}
+        }
+    }
+
+    /// Force every web page to render in a light or dark theme, or return to
+    /// the automatic theme. Open tabs are updated and reloaded.
+    pub fn set_page_theme(&mut self, theme: PageTheme) {
+        if self.page_theme == theme {
+            return;
+        }
+        self.page_theme = theme;
+        let script = theme::theme_script(theme);
+        let active_id = self.active_id();
+        for tab in &mut self.tabs {
+            theme::apply_preferred_scheme(&tab.webview, theme);
             if tab.kind == TabKind::Web && Some(tab.id) != active_id {
+                tab.needs_theme_sync = true;
                 tab.needs_reload = true;
+                continue;
+            }
+            if let Some(id) = tab.theme_script_id.take() {
+                adblock::remove_document_script(&tab.webview, &id);
+            }
+            if let Some(script) = &script {
+                match adblock::add_document_script(&tab.webview, script) {
+                    Ok(id) => tab.theme_script_id = Some(id),
+                    Err(error) => eprintln!("theme: {error}"),
+                }
+            }
+            if tab.kind == TabKind::Web {
+                // Drop the old filter immediately; the reload below applies
+                // the new theme script to a fresh document.
+                let _ = tab.webview.evaluate_script(
+                    "(function(){var s=document.getElementById('nucleo-theme-style');if(s)s.remove();try{document.documentElement.style.colorScheme='';document.documentElement.removeAttribute('data-nucleo-theme');}catch(_){}})();",
+                );
             }
         }
         match self.active_tab().map(|tab| tab.kind) {
@@ -1189,6 +1347,7 @@ impl Browser {
             return false;
         }
         let mut reports = Vec::new();
+        let mut added_any = false;
         for kind in kinds {
             let collected = sync::collect(kind);
             let history_added = self.history.merge(&collected.history);
@@ -1199,13 +1358,24 @@ impl Browser {
                     None => (0, collected.cookies.len()),
                 }
             };
+            let logins_added = self.vault.add_logins(kind.name(), &collected.logins);
+            let personal_added = self.vault.add_personal(kind.name(), &collected.personal);
+            if logins_added > 0 || personal_added > 0 {
+                added_any = true;
+            }
             reports.push(SyncReport {
                 kind,
                 history_added,
                 cookies_imported: imported,
                 cookies_skipped: collected.cookies_skipped + failed,
+                logins_added,
+                logins_skipped: collected.logins_skipped,
+                personal_added,
                 errors: collected.errors,
             });
+        }
+        if added_any {
+            self.vault.save();
         }
         self.last_sync = reports;
         self.reload_internal(&[TabKind::History, TabKind::Settings]);
@@ -1217,6 +1387,29 @@ impl Browser {
         self.extension_notice = Some((is_error, message));
         self.settings_tab = SettingsTab::Extensions;
         self.reload_internal(&[TabKind::Settings]);
+    }
+
+    /// Refresh the cached extension list from WebView2. The list is shared by
+    /// the Settings page and the toolbar extensions panel.
+    pub fn refresh_extensions(&mut self) {
+        let raw = self
+            .tabs
+            .get(self.active)
+            .or_else(|| self.tabs.first())
+            .map(|tab| tab.webview.webview());
+        match raw {
+            Some(raw) => match extensions::list(&raw, &self.pinned_extensions) {
+                Ok(list) => {
+                    self.extensions_cache = list;
+                    self.extensions_error = None;
+                }
+                Err(error) => {
+                    self.extensions_cache.clear();
+                    self.extensions_error = Some(self.language.extensions_error(&error));
+                }
+            },
+            None => {}
+        }
     }
 
     pub fn add_extension_folder(&mut self, parent: Option<isize>) {
@@ -1233,6 +1426,7 @@ impl Browser {
                 Err(error) => (true, self.language.extension_install_error(&error)),
             }
         };
+        self.refresh_extensions();
         self.extension_message(message.0, message.1);
     }
 
@@ -1254,6 +1448,7 @@ impl Browser {
                 Err(error) => (true, self.language.extension_install_error(&error)),
             }
         };
+        self.refresh_extensions();
         self.extension_message(message.0, message.1);
     }
 
@@ -1266,6 +1461,7 @@ impl Browser {
         match result {
             Ok(()) => {
                 self.extension_notice = None;
+                self.refresh_extensions();
                 self.reload_internal(&[TabKind::Settings]);
             }
             Err(error) => {
@@ -1277,12 +1473,17 @@ impl Browser {
 
     pub fn remove_extension(&mut self, id: &str) {
         self.settings_tab = SettingsTab::Extensions;
+        // Close the extension's own tabs first so their storage files are not
+        // locked when the profile folders are deleted.
+        self.close_extension_tabs(id);
         let result = match self.tabs.get(self.active) {
             Some(tab) => extensions::remove(&tab.webview.webview(), id),
             None => return,
         };
         match result {
             Ok(()) => {
+                self.pinned_extensions.retain(|pinned| pinned != id);
+                self.refresh_extensions();
                 let message = self.language.extension_removed().to_string();
                 self.extension_message(false, message);
             }
@@ -1291,6 +1492,150 @@ impl Browser {
                 self.extension_message(true, message);
             }
         }
+    }
+
+    /// Close tabs that belonged to a removed extension. WebView2 replaces
+    /// their documents with an internal `chrome-search://local-ntp/` error
+    /// page once the extension is gone, so those tabs are dead weight.
+    fn close_extension_tabs(&mut self, id: &str) {
+        let prefix = format!("chrome-extension://{id}/");
+        let mut index = self.tabs.len();
+        while index > 0 {
+            index -= 1;
+            if self.tabs.len() <= 1 {
+                break;
+            }
+            let dead = self
+                .tabs
+                .get(index)
+                .map(|tab| {
+                    let url = tab.url.as_str();
+                    url.starts_with(&prefix)
+                        || url.starts_with("chrome-search://")
+                        || tab.title.contains("chrome-search://local-ntp")
+                })
+                .unwrap_or(false);
+            if dead {
+                self.close_tab(index);
+            }
+        }
+    }
+
+    /// Download an extension from the Chrome Web Store or Edge Add-ons and
+    /// install it into Núcleo's profile. No folder or file is needed.
+    pub fn install_store_extension(&mut self, store: Store, id: &str) -> bool {
+        let Some(raw) = self.tabs.get(self.active).map(|tab| tab.webview.webview()) else {
+            return false;
+        };
+        match extensions::install_from_store(&raw, store, id) {
+            Ok(info) => {
+                self.extension_notice = Some((false, self.language.extension_installed(&info.name)));
+                self.refresh_extensions();
+                self.reload_internal(&[TabKind::Settings]);
+                true
+            }
+            Err(error) => {
+                self.extension_notice = Some((true, self.language.extension_install_error(&error)));
+                self.reload_internal(&[TabKind::Settings]);
+                false
+            }
+        }
+    }
+
+    /// Pin or unpin an extension from the toolbar panel.
+    pub fn pin_extension(&mut self, id: &str, pinned: bool) -> bool {
+        let exists = self.extensions_cache.iter().any(|ext| ext.id == id);
+        if !exists || !config::valid_extension_id(id) {
+            return false;
+        }
+        if pinned {
+            if !self.pinned_extensions.iter().any(|item| item == id) {
+                if self.pinned_extensions.len() >= 4 {
+                    return false;
+                }
+                self.pinned_extensions.push(id.to_string());
+            }
+        } else {
+            self.pinned_extensions.retain(|item| item != id);
+        }
+        for ext in &mut self.extensions_cache {
+            if ext.id == id {
+                ext.pinned = pinned;
+            }
+        }
+        true
+    }
+
+    /// Open the extension's options page (or its action popup when it has no
+    /// options page) in a new tab.
+    pub fn extension_url(&self, id: &str, popup_only: bool) -> Option<String> {
+        let ext = self.extensions_cache.iter().find(|ext| ext.id == id)?;
+        let page = if popup_only {
+            ext.popup.as_deref().or(ext.configure_path())
+        } else {
+            ext.configure_path()
+        }?;
+        extensions::extension_page_url(id, page)
+    }
+
+    // ── Google account ───────────────────────────────────────────────────────
+    pub fn refresh_google_account(&mut self) {
+        let raw = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.webview.webview())
+            .or_else(|| self.tabs.first().map(|tab| tab.webview.webview()));
+        if let Some(raw) = raw {
+            self.google_linked = account::has_google_session(&raw);
+        }
+    }
+
+    pub fn google_logout(&mut self) -> bool {
+        let raw = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.webview.webview())
+            .or_else(|| self.tabs.first().map(|tab| tab.webview.webview()));
+        let removed = match raw {
+            Some(raw) => account::clear_google_session(&raw),
+            None => 0,
+        };
+        self.google_linked = false;
+        let active_id = self.active_id();
+        for tab in &mut self.tabs {
+            if tab.kind == TabKind::Web && Some(tab.id) != active_id {
+                tab.needs_reload = true;
+            }
+        }
+        if matches!(self.active_tab().map(|tab| tab.kind), Some(TabKind::Web)) {
+            self.reload_active();
+        }
+        removed > 0
+    }
+
+    // ── Vault actions ────────────────────────────────────────────────────────
+    pub fn delete_vault_login(&mut self, id: u64) -> bool {
+        let changed = self.vault.delete_login(id);
+        if changed {
+            self.reload_internal(&[TabKind::Settings]);
+        }
+        changed
+    }
+
+    pub fn delete_vault_personal(&mut self, id: u64) -> bool {
+        let changed = self.vault.delete_personal(id);
+        if changed {
+            self.reload_internal(&[TabKind::Settings]);
+        }
+        changed
+    }
+
+    pub fn clear_vault(&mut self) -> bool {
+        let changed = self.vault.clear();
+        if changed {
+            self.reload_internal(&[TabKind::Settings]);
+        }
+        changed
     }
 
     pub fn mark_local_loaded(&mut self, id: u64) {
@@ -1307,6 +1652,24 @@ impl Browser {
 
     pub fn mark_navigation(&mut self, id: u64, url: &str) {
         let language = self.language;
+        // A tab opened directly with a URL starts from an empty document
+        // (about:blank or an empty data: URL from the HTML loader) while its
+        // real URL loads. Ignore that first blank navigation so the tab is
+        // not turned into a start page.
+        let lower_url = url.trim().to_ascii_lowercase();
+        let empty_initial = lower_url.is_empty()
+            || lower_url == "about:blank"
+            || lower_url == "data:text/html,"
+            || lower_url == "data:text/html;charset=utf-8;base64,";
+        if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) {
+            if tab.kind == TabKind::Web
+                && tab.local_origin.is_none()
+                && tab.loading
+                && empty_initial
+            {
+                return;
+            }
+        }
         if is_start_url(url) {
             // Going back (or forward) to a local page: restore the tab state so
             // the address bar and the loading indicator clear instead of
@@ -1392,6 +1755,17 @@ impl Browser {
         // Record web visits in history. Re-visits update the timestamp/title.
         self.history.record(url, &record_title, now_unix());
         self.reload_internal(&[TabKind::History]);
+        // Saved logins and personal data: only offer the fill chip on sites
+        // that have a saved login, and never inject the values otherwise.
+        if let Some(script) = self.vault.fill_script(url) {
+            if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) {
+                let _ = tab.webview.evaluate_script(&script);
+            }
+        }
+        // Keep the account button in sync after Google pages load.
+        if url.contains("google.com") {
+            self.refresh_google_account();
+        }
     }
 
     pub fn set_title(&mut self, id: u64, raw_title: &str) {

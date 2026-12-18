@@ -22,12 +22,21 @@ FEATURES
   ad slots and removes YouTube ads (in-video ads, sponsored cards and the
   Premium upsell). The shield button next to the menu turns it on or off (on by
   default, remembered). The menu shows how many requests were blocked.
-- Data sync (Settings > Sync data): import history and cookies from Google
-  Chrome, Edge, Brave and Firefox. Firefox cookies and older Chromium cookies
-  are imported; cookies from recent Chrome, Edge and Brave versions use
-  app-bound encryption and are skipped.
-- Chrome extensions (Settings > Extensions): install from an unpacked folder or
-  a .crx / ZIP file, and enable, disable or remove them.
+- Data sync (Settings > Sync data): import history, cookies, passwords and
+  personal data from Google Chrome, Edge, Brave and Firefox. Passwords and
+  personal data are stored encrypted with Windows DPAPI and offered on matching
+  sites with a "Fill with Núcleo" button. Firefox entries and older Chromium
+  entries are imported; cookies and passwords from recent Chrome, Edge and
+  Brave versions use app-bound encryption and are skipped. Close Brave before
+  syncing its cookies.
+- Google account: the G button at the top right signs in with Google, shows
+  the linked state, opens your account and signs out.
+- Extensions: open an extension page in Chrome Web Store or Edge Add-ons and
+  press the puzzle button next to the address bar to install it directly. The
+  floating panel pins, configures and uninstalls extensions. You can also
+  install from an unpacked folder or a .crx / ZIP file in Settings > Extensions.
+- Page theme (Settings > General): force every page to light or dark, or follow
+  each site automatically.
 - Start page with shortcuts to the most used apps and a gear button to change
   the background with solid colors or a photo from your PC.
 - Menu (top right): New tab, History, Downloads and Settings.
@@ -51,15 +60,19 @@ SHORTCUTS
 - /: focus the start page search box
 
 YOUR DATA
-- Settings (engine, language, hardware acceleration, ad blocker, background):
-  %APPDATA%\Nucleo\config.txt
+- Settings (engine, language, hardware acceleration, ad blocker, page theme,
+  pinned extensions, background): %APPDATA%\Nucleo\config.txt
 - History: %APPDATA%\Nucleo\history.txt
 - Downloads: %APPDATA%\Nucleo\downloads.txt
+- Imported passwords and personal data: %APPDATA%\Nucleo\vault.dat (encrypted
+  with Windows DPAPI for your user)
 - Start page background photo: %APPDATA%\Nucleo\backgrounds
-- Extensions installed from .crx / ZIP: %APPDATA%\Nucleo\Extensions
-- Web profile (cache, cookies): %LOCALAPPDATA%\Nucleo\WebView2
-- Syncing only reads copies of the other browsers' history and cookie files;
-  it does not change those browsers and sends nothing anywhere.
+- Extensions installed from the stores, .crx or ZIP: %APPDATA%\Nucleo\Extensions
+  and %APPDATA%\Nucleo\extension_folders.txt
+- Web profile (cache, cookies, Google session, extension storage):
+  %LOCALAPPDATA%\Nucleo\WebView2
+- Syncing only reads copies of the other browsers' files; it does not change
+  those browsers and sends nothing anywhere.
 
 PREFER AN INSTALLER WITH SHORTCUTS?
 Use Nucleo-Setup.exe: it installs for your user only, creates Desktop and

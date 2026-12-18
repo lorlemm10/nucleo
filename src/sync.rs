@@ -1,5 +1,6 @@
-//! Import of history and cookies (open sessions) from Google Chrome, Microsoft
-//! Edge, Brave and Firefox.
+//! Import of history, cookies (open sessions), saved passwords and personal
+//! data (autofill values and addresses) from Google Chrome, Microsoft Edge,
+//! Brave and Firefox.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use crate::crypt;
 use crate::history::{HistoryEntry, is_web_url, now_unix};
 use crate::json;
 use crate::sqlite::{Db, Value};
+use crate::vault::{NewLogin, NewPersonal};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowserKind {
@@ -94,6 +96,9 @@ pub struct Collected {
     pub history: Vec<HistoryEntry>,
     pub cookies: Vec<ImportedCookie>,
     pub cookies_skipped: usize,
+    pub logins: Vec<NewLogin>,
+    pub logins_skipped: usize,
+    pub personal: Vec<NewPersonal>,
     pub errors: Vec<String>,
 }
 
@@ -104,6 +109,9 @@ pub struct SyncReport {
     pub history_added: usize,
     pub cookies_imported: usize,
     pub cookies_skipped: usize,
+    pub logins_added: usize,
+    pub logins_skipped: usize,
+    pub personal_added: usize,
     pub errors: Vec<String>,
 }
 
@@ -183,6 +191,15 @@ pub fn sources() -> Vec<SourceInfo> {
         .collect()
 }
 
+/// Turn Windows sharing-violation errors into a clear hint for the user.
+fn locked_hint(error: &str) -> String {
+    if error.contains("os error 32") || error.contains("being used by another process") || error.contains("EBUSY") {
+        "the file is locked by the browser; close that browser and sync again".to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 /// Read all available history entries and cookies from one browser.
 pub fn collect(kind: BrowserKind) -> Collected {
     let mut collected = Collected::default();
@@ -208,6 +225,22 @@ pub fn collect(kind: BrowserKind) -> Collected {
                         Err(error) => collected.errors.push(format!("cookies.sqlite: {error}")),
                     }
                 }
+                let formhistory = profile.join("formhistory.sqlite");
+                if formhistory.is_file() {
+                    match firefox_personal(&formhistory) {
+                        Ok(entries) => collected.personal.extend(entries),
+                        Err(error) => collected.errors.push(format!("formhistory.sqlite: {error}")),
+                    }
+                }
+                if profile.join("logins.json").is_file() {
+                    match firefox_logins(&profile) {
+                        Ok((logins, skipped)) => {
+                            collected.logins.extend(logins);
+                            collected.logins_skipped += skipped;
+                        }
+                        Err(error) => collected.errors.push(format!("logins.json: {error}")),
+                    }
+                }
             }
         }
         _other => {
@@ -226,18 +259,35 @@ pub fn collect(kind: BrowserKind) -> Collected {
                     let legacy = profile.join("Cookies");
                     legacy.is_file().then_some(legacy)
                 };
+                let local_state = profile
+                    .parent()
+                    .map(|parent| parent.join("Local State"))
+                    .filter(|path| path.is_file());
                 if let Some(cookies_path) = cookies {
-                    let local_state = profile
-                        .parent()
-                        .map(|parent| parent.join("Local State"))
-                        .filter(|path| path.is_file());
                     match chromium_cookies(&cookies_path, local_state.as_deref()) {
                         Ok(import) => {
                             collected.cookies.extend(import.cookies);
                             collected.cookies_skipped += import.skipped;
                             collected.errors.extend(import.errors);
                         }
-                        Err(error) => collected.errors.push(format!("Cookies: {error}")),
+                        Err(error) => collected.errors.push(format!("Cookies: {}", locked_hint(&error))),
+                    }
+                }
+                let login_db = profile.join("Login Data");
+                if login_db.is_file() {
+                    match chromium_logins(&login_db, local_state.as_deref()) {
+                        Ok((logins, skipped)) => {
+                            collected.logins.extend(logins);
+                            collected.logins_skipped += skipped;
+                        }
+                        Err(error) => collected.errors.push(format!("Login Data: {}", locked_hint(&error))),
+                    }
+                }
+                let web_data = profile.join("Web Data");
+                if web_data.is_file() {
+                    match chromium_personal(&web_data) {
+                        Ok(entries) => collected.personal.extend(entries),
+                        Err(error) => collected.errors.push(format!("Web Data: {}", locked_hint(&error))),
                     }
                 }
             }
@@ -301,6 +351,511 @@ fn history_rows(rows: Vec<Vec<Value>>, convert_time: fn(i64) -> u64) -> Vec<Hist
         });
     }
     entries
+}
+
+// ── Password readers ─────────────────────────────────────────────────────────
+
+fn chromium_login_key(local_state: &Path) -> Option<Vec<u8>> {
+    chromium_cookie_key(local_state)
+}
+
+fn secret_from_bytes(bytes: &[u8]) -> Option<String> {
+    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
+        if !text.contains('\0') {
+            return Some(text);
+        }
+    }
+    None
+}
+
+fn decrypt_password(encrypted: &[u8], key: Option<&[u8]>) -> Option<String> {
+    if encrypted.starts_with(b"v10") || encrypted.starts_with(b"v11") {
+        if encrypted.len() >= 3 + 12 + 16 {
+            if let Some(key) = key {
+                let nonce = &encrypted[3..15];
+                let rest = &encrypted[15..];
+                let ciphertext = &rest[..rest.len() - 16];
+                let tag = &rest[rest.len() - 16..];
+                if let Ok(plain) = crypt::aes_gcm_decrypt(key, nonce, ciphertext, tag) {
+                    if let Some(text) = secret_from_bytes(&plain) {
+                        return Some(text);
+                    }
+                    // Some newer databases prefix a 32-byte hash.
+                    if plain.len() > 32 {
+                        if let Some(text) = secret_from_bytes(&plain[32..]) {
+                            return Some(text);
+                        }
+                    }
+                }
+            }
+        }
+        return crypt::dpapi_unprotect(&encrypted[3..])
+            .ok()
+            .and_then(|plain| secret_from_bytes(&plain));
+    }
+    if encrypted.starts_with(b"v20") {
+        // App-bound encryption (newer Chrome, Edge and Brave): only the
+        // browser itself can unlock these entries.
+        return None;
+    }
+    if !encrypted.is_empty() {
+        return crypt::dpapi_unprotect(encrypted)
+            .ok()
+            .and_then(|plain| secret_from_bytes(&plain));
+    }
+    None
+}
+
+/// Read saved logins from a Chromium "Login Data" database. Returns the
+/// readable logins and the number of entries that could not be decrypted.
+pub fn chromium_logins(path: &Path, local_state: Option<&Path>) -> Result<(Vec<NewLogin>, usize), String> {
+    let key = local_state.and_then(chromium_login_key);
+    let db = Db::open_copy(path)?;
+    let rows = match db.query("SELECT origin_url, username_value, password_value FROM logins") {
+        Ok(rows) => rows,
+        Err(_) => return Ok((Vec::new(), 0)),
+    };
+    let mut logins = Vec::new();
+    let mut skipped = 0usize;
+    for row in rows {
+        if row.len() < 3 {
+            continue;
+        }
+        let url = row[0].as_str().unwrap_or_default().trim().to_string();
+        let username = row[1].as_str().unwrap_or_default().to_string();
+        let encrypted = row[2].as_bytes();
+        if url.is_empty() || !(url.starts_with("https://") || url.starts_with("http://")) {
+            continue;
+        }
+        if encrypted.is_empty() {
+            continue;
+        }
+        match decrypt_password(&encrypted, key.as_deref()) {
+            Some(password) if !password.is_empty() => logins.push(NewLogin {
+                url,
+                username,
+                password,
+            }),
+            _ => skipped += 1,
+        }
+    }
+    Ok((logins, skipped))
+}
+
+// ── Personal data (autofill and addresses) ───────────────────────────────────
+
+fn autofill_label(name: impl AsRef<str>) -> String {
+    let name = name.as_ref();
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("email") || lower == "identifier" || lower.contains("phone") {
+        if lower.contains("phone") {
+            "phone".to_string()
+        } else {
+            "email".to_string()
+        }
+    } else if lower.contains("name") || lower.contains("first") || lower.contains("last") || lower.contains("given") || lower.contains("family") {
+        "name".to_string()
+    } else if lower.contains("tel") {
+        "phone".to_string()
+    } else if lower.contains("addr") || lower.contains("city") || lower.contains("zip") || lower.contains("postal") || lower.contains("country") || lower.contains("state") || lower.contains("street") {
+        "address".to_string()
+    } else {
+        name.trim().to_string()
+    }
+}
+
+fn address_token_label(token_type: i64) -> &'static str {
+    match token_type {
+        3 | 4 | 5 | 7 | 109 => "name",
+        9 => "email",
+        13 | 14 => "phone",
+        _ => "address",
+    }
+}
+
+/// Read autofill values and saved addresses from a Chromium "Web Data" DB.
+pub fn chromium_personal(path: &Path) -> Result<Vec<NewPersonal>, String> {
+    let db = Db::open_copy(path)?;
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    if let Ok(rows) = db.query("SELECT name, value FROM autofill WHERE value != '' LIMIT 2000") {
+        for row in rows {
+            if row.len() < 2 {
+                continue;
+            }
+            let name = row[0].as_str().unwrap_or_default().to_string();
+            let value = row[1].as_str().unwrap_or_default().trim().to_string();
+            if value.is_empty() {
+                continue;
+            }
+            let label = autofill_label(&name);
+            if seen.insert((label.clone(), value.clone())) {
+                entries.push(NewPersonal { label, value });
+            }
+        }
+    }
+    if let Ok(rows) = db.query(
+        "SELECT token.type, token.value FROM address_type_tokens token JOIN addresses address ON address.guid = token.guid WHERE token.value != '' LIMIT 2000",
+    ) {
+        for row in rows {
+            if row.len() < 2 {
+                continue;
+            }
+            let token_type = row[0].as_i64().unwrap_or(0);
+            let value = row[1].as_str().unwrap_or_default().trim().to_string();
+            if value.is_empty() {
+                continue;
+            }
+            let label = address_token_label(token_type).to_string();
+            if seen.insert((label.clone(), value.clone())) {
+                entries.push(NewPersonal { label, value });
+            }
+        }
+    }
+    Ok(entries)
+}
+
+/// Read form history from Firefox's formhistory.sqlite.
+pub fn firefox_personal(path: &Path) -> Result<Vec<NewPersonal>, String> {
+    let db = Db::open_copy(path)?;
+    let rows = match db.query("SELECT fieldname, value FROM moz_formhistory WHERE value != '' LIMIT 2000") {
+        Ok(rows) => rows,
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for row in rows {
+        if row.len() < 2 {
+            continue;
+        }
+        let field = row[0].as_str().unwrap_or_default();
+        let value = row[1].as_str().unwrap_or_default().trim().to_string();
+        if value.is_empty() {
+            continue;
+        }
+        let label = autofill_label(&field);
+        if seen.insert((label.clone(), value.clone())) {
+            entries.push(NewPersonal { label, value });
+        }
+    }
+    Ok(entries)
+}
+
+// ── Firefox NSS password decryption (key4.db + logins.json) ─────────────────
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    let mut message = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in message.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
+        for (i, word) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5a827999),
+                20..=39 => (b ^ c ^ d, 0x6ed9eba1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
+                _ => (b ^ c ^ d, 0xca62c1d6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Minimal DER reader: returns `(tag, full_tlv, body)` and advances `pos`.
+fn der_next<'a>(data: &'a [u8], pos: &mut usize) -> Option<(u8, &'a [u8], &'a [u8])> {
+    if *pos + 2 > data.len() {
+        return None;
+    }
+    let start = *pos;
+    let tag = data[*pos];
+    *pos += 1;
+    let mut len = data[*pos] as usize;
+    *pos += 1;
+    if len & 0x80 != 0 {
+        let count = len & 0x7f;
+        if count == 0 || count > 4 || *pos + count > data.len() {
+            return None;
+        }
+        len = 0;
+        for _ in 0..count {
+            len = (len << 8) | data[*pos] as usize;
+            *pos += 1;
+        }
+    }
+    if *pos + len > data.len() {
+        return None;
+    }
+    let body_start = *pos;
+    *pos += len;
+    Some((tag, &data[start..*pos], &data[body_start..*pos]))
+}
+
+fn der_children(body: &[u8]) -> Vec<(u8, &[u8], &[u8])> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < body.len() {
+        match der_next(body, &mut pos) {
+            Some(item) => out.push(item),
+            None => break,
+        }
+    }
+    out
+}
+
+fn der_oid(body: &[u8]) -> String {
+    if body.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("{}", body[0] / 40);
+    out.push_str(&format!(".{}", body[0] % 40));
+    let mut value: u64 = 0;
+    for byte in &body[1..] {
+        value = (value << 7) | (byte & 0x7f) as u64;
+        if byte & 0x80 == 0 {
+            out.push_str(&format!(".{value}"));
+            value = 0;
+        }
+    }
+    out
+}
+
+const OID_PBES2: &str = "1.2.840.113549.1.5.13";
+const OID_AES256_CBC: &str = "2.16.840.1.101.3.4.1.42";
+
+/// Decrypt a NSS PBE blob (key4.db item2 or nssPrivate.a11) using an empty
+/// primary password. Supports the modern PBES2 (PBKDF2-HMAC-SHA256 +
+/// AES-256-CBC) scheme; legacy 3DES profiles are skipped.
+fn nss_decrypt_pbe(blob: &[u8], global_salt: &[u8], password: &[u8]) -> Option<Vec<u8>> {
+    let mut pos = 0usize;
+    let (tag, _full, top) = der_next(blob, &mut pos)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let items = der_children(top);
+    if items.len() < 2 {
+        return None;
+    }
+    let alg = items[0];
+    let ciphertext = items[1];
+    if alg.0 != 0x30 || ciphertext.0 != 0x04 {
+        return None;
+    }
+    let alg_items = der_children(alg.2);
+    if alg_items.len() < 2 || alg_items[0].0 != 0x06 {
+        return None;
+    }
+    if der_oid(alg_items[0].2) != OID_PBES2 {
+        return None;
+    }
+    let pbes2 = der_children(alg_items[1].2);
+    if pbes2.len() < 2 {
+        return None;
+    }
+    // First child: key derivation function
+    // `SEQUENCE { OID id-PBKDF2, SEQUENCE { salt, iterations, keyLength, prf } }`.
+    let kdf = pbes2[0];
+    let kdf_items = der_children(kdf.2);
+    if kdf_items.len() < 2 {
+        return None;
+    }
+    let (salt, iter_bytes): (&[u8], &[u8]) = if kdf_items[1].0 == 0x30 {
+        let params = der_children(kdf_items[1].2);
+        if params.len() < 2 {
+            return None;
+        }
+        (params[0].2, params[1].2)
+    } else {
+        let salt_node = kdf_items.iter().skip(1).find(|item| item.0 == 0x04)?;
+        let iter_node = kdf_items.iter().skip(1).find(|item| item.0 == 0x02)?;
+        (salt_node.2, iter_node.2)
+    };
+    let mut iterations: u32 = 0;
+    for byte in iter_bytes {
+        iterations = iterations.saturating_mul(256).saturating_add(*byte as u32);
+    }
+    if salt.is_empty() || iterations == 0 {
+        return None;
+    }
+    // Second child: encryption algorithm { OID, IV }. NSS stores a 14-byte IV
+    // body and feeds the full DER encoding of that element (0x04 0x0e + 14
+    // bytes) to AES as the 16-byte IV.
+    let enc = pbes2[1];
+    let enc_items = der_children(enc.2);
+    if enc_items.len() < 2 || enc_items[0].0 != 0x06 {
+        return None;
+    }
+    if der_oid(enc_items[0].2) != OID_AES256_CBC {
+        return None;
+    }
+    let iv_full = enc_items[1].1;
+    let iv: [u8; 16] = if iv_full.len() == 16 {
+        let mut out = [0u8; 16];
+        out.copy_from_slice(iv_full);
+        out
+    } else if enc_items[1].0 == 0x04 && enc_items[1].2.len() == 16 {
+        let mut out = [0u8; 16];
+        out.copy_from_slice(enc_items[1].2);
+        out
+    } else {
+        return None;
+    };
+    let mut seed_input = Vec::with_capacity(global_salt.len() + password.len());
+    seed_input.extend_from_slice(global_salt);
+    seed_input.extend_from_slice(password);
+    let seed = sha1(&seed_input);
+    let key = crypt::pbkdf2_sha256(&seed, salt, iterations, 32).ok()?;
+    crypt::aes_cbc_decrypt(&key, &iv, ciphertext.2).ok()
+}
+
+fn decrypt_login_field(base64_text: &str, master: &[u8]) -> Option<String> {
+    let blob = base64::decode(base64_text)?;
+    let mut pos = 0usize;
+    let (tag, _full, top) = der_next(&blob, &mut pos)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let items = der_children(top);
+    if items.len() < 3 {
+        return None;
+    }
+    let alg = items[1];
+    let ciphertext = items[2];
+    if alg.0 != 0x30 || ciphertext.0 != 0x04 {
+        return None;
+    }
+    let alg_items = der_children(alg.2);
+    if alg_items.len() < 2 || alg_items[0].0 != 0x06 {
+        return None;
+    }
+    let oid = der_oid(alg_items[0].2);
+    let iv = alg_items[1].2;
+    if oid != OID_AES256_CBC || master.len() < 32 || iv.len() != 16 {
+        return None;
+    }
+    let plain = crypt::aes_cbc_decrypt(&master[..32], iv, ciphertext.2).ok()?;
+    secret_from_bytes(&plain)
+}
+
+fn firefox_master_key(profile: &Path) -> Option<Vec<u8>> {
+    let db_path = profile.join("key4.db");
+    if !db_path.is_file() {
+        return None;
+    }
+    let db = Db::open_copy(&db_path).ok()?;
+    let rows = db
+        .query("SELECT item1, item2 FROM metaData WHERE id = 'password'")
+        .ok()?;
+    let row = rows.first()?;
+    if row.len() < 2 {
+        return None;
+    }
+    let salt = row[0].as_bytes();
+    let check = row[1].as_bytes();
+    let plain = nss_decrypt_pbe(&check, &salt, b"")?;
+    if !plain.starts_with(b"password-check") {
+        // The user set a primary password: cannot unlock without asking.
+        return None;
+    }
+    let keys = db
+        .query("SELECT a11, a102 FROM nssPrivate WHERE a11 IS NOT NULL")
+        .ok()?;
+    let cka_id: [u8; 16] = [0xf8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let mut fallback: Option<Vec<u8>> = None;
+    for key_row in keys {
+        if key_row.len() < 2 {
+            continue;
+        }
+        let a11 = key_row[0].as_bytes();
+        let a102 = key_row[1].as_bytes();
+        let Some(master) = nss_decrypt_pbe(&a11, &salt, b"") else {
+            continue;
+        };
+        if master.len() < 24 {
+            continue;
+        }
+        if a102 == cka_id {
+            return Some(master);
+        }
+        if fallback.is_none() {
+            fallback = Some(master);
+        }
+    }
+    fallback
+}
+
+/// Read Firefox logins.json. Returns `(logins, skipped)`; logins protected by
+/// a primary password or legacy 3DES keys are counted as skipped.
+pub fn firefox_logins(profile: &Path) -> Result<(Vec<NewLogin>, usize), String> {
+    let text = std::fs::read_to_string(profile.join("logins.json"))
+        .map_err(|error| error.to_string())?;
+    let objects = json::array_objects(&text, "logins");
+    let master = firefox_master_key(profile);
+    let mut logins = Vec::new();
+    let mut skipped = 0usize;
+    for object in objects {
+        let host = json::string_field(&object, "hostname").unwrap_or_default();
+        let host = host.trim();
+        if host.is_empty() || !(host.starts_with("https://") || host.starts_with("http://")) {
+            continue;
+        }
+        let username = if let Some(plain) = json::string_field(&object, "username") {
+            Some(plain)
+        } else {
+            let encrypted = json::string_field(&object, "encryptedUsername").unwrap_or_default();
+            master
+                .as_deref()
+                .and_then(|key| decrypt_login_field(&encrypted, key))
+        };
+        let password = if let Some(plain) = json::string_field(&object, "password") {
+            Some(plain)
+        } else {
+            let encrypted = json::string_field(&object, "encryptedPassword").unwrap_or_default();
+            master
+                .as_deref()
+                .and_then(|key| decrypt_login_field(&encrypted, key))
+        };
+        match (username, password) {
+            (Some(username), Some(password)) if !password.is_empty() => logins.push(NewLogin {
+                url: host.to_string(),
+                username,
+                password,
+            }),
+            _ => skipped += 1,
+        }
+    }
+    Ok((logins, skipped))
 }
 
 // ── Cookie readers ───────────────────────────────────────────────────────────
@@ -600,7 +1155,7 @@ mod tests {
         let dir = temp_dir("chromium-cookies");
         let key = [9u8; 32];
         let mut protected_key = b"DPAPI".to_vec();
-        protected_key.extend(crate::crypt::dpapi_protect(&key));
+        protected_key.extend(crate::crypt::dpapi_protect(&key).unwrap());
         let local_state = dir.join("Local State");
         std::fs::write(
             &local_state,
@@ -666,5 +1221,106 @@ mod tests {
         assert!(import.cookies.is_empty());
         assert_eq!(import.skipped, 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        if body.len() < 128 {
+            out.push(body.len() as u8);
+        } else {
+            out.push(0x81);
+            out.push(body.len() as u8);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn der_oid(bytes: &[u8]) -> Vec<u8> {
+        der_tlv(0x06, bytes)
+    }
+
+    /// Build a PBES2 blob with the real NSS layout (14-byte IV body whose full
+    /// DER encoding is the 16-byte AES IV) and return it.
+    fn nss_fixture(global_salt: &[u8], entry_salt: &[u8], iterations: u32, iv14: &[u8], plain: &[u8]) -> Vec<u8> {
+        let seed = sha1(&[global_salt, b""].concat());
+        let key = crypt::pbkdf2_sha256(&seed, entry_salt, iterations, 32).unwrap();
+        let mut iv16 = vec![0x04, 0x0e];
+        iv16.extend_from_slice(iv14);
+        let cipher = crypt::aes_cbc_encrypt(&key, &iv16, plain);
+        let prf = der_tlv(0x30, &der_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x09]));
+        let iter = if iterations < 128 {
+            vec![iterations as u8]
+        } else {
+            vec![(iterations >> 8) as u8, iterations as u8]
+        };
+        let kdf_params = der_tlv(
+            0x30,
+            &[
+                der_tlv(0x04, entry_salt),
+                der_tlv(0x02, &iter),
+                der_tlv(0x02, &[32]),
+                prf,
+            ]
+            .concat(),
+        );
+        let kdf = der_tlv(
+            0x30,
+            &[
+                der_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0c]),
+                kdf_params,
+            ]
+            .concat(),
+        );
+        let enc = der_tlv(
+            0x30,
+            &[
+                der_oid(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a]),
+                der_tlv(0x04, iv14),
+            ]
+            .concat(),
+        );
+        let pbes2 = der_tlv(0x30, &[kdf, enc].concat());
+        let alg = der_tlv(
+            0x30,
+            &[
+                der_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d]),
+                pbes2,
+            ]
+            .concat(),
+        );
+        der_tlv(0x30, &[alg, der_tlv(0x04, &cipher)].concat())
+    }
+
+    #[test]
+    fn decrypts_nss_pbes2_and_login_fields() {
+        let global_salt = [7u8; 20];
+        let entry_salt = [3u8; 16];
+        let iv14 = [9u8; 14];
+        let check = nss_fixture(&global_salt, &entry_salt, 1000, &iv14, b"password-check");
+        assert_eq!(
+            nss_decrypt_pbe(&check, &global_salt, b"").unwrap(),
+            b"password-check"
+        );
+        let master = [5u8; 32];
+        let key_blob = nss_fixture(&global_salt, &entry_salt, 1000, &iv14, &master);
+        let wrapped = nss_decrypt_pbe(&key_blob, &global_salt, b"").unwrap();
+        assert_eq!(wrapped, master);
+        // logins.json field: SEQUENCE { OCTET keyId, SEQUENCE { OID, OCTET iv }, OCTET cipher }
+        let field_iv = [1u8; 16];
+        let cipher = crypt::aes_cbc_encrypt(&master, &field_iv, b"hunter2");
+        let field_alg = der_tlv(
+            0x30,
+            &[
+                der_oid(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a]),
+                der_tlv(0x04, &field_iv),
+            ]
+            .concat(),
+        );
+        let field = der_tlv(
+            0x30,
+            &[der_tlv(0x04, &[0u8; 16]), field_alg, der_tlv(0x04, &cipher)].concat(),
+        );
+        let encoded = base64::encode(&field);
+        assert_eq!(decrypt_login_field(&encoded, &master).unwrap(), "hunter2");
     }
 }
