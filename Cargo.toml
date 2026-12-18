@@ -1,8 +1,8 @@
 [package]
 name = "nucleo"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-description = "Núcleo: a lightweight browser written in Rust with native ad blocking, history, downloads, app shortcuts and Tor and Chrononium search engines"
+description = "Núcleo: a lightweight browser written in Rust with native ad blocking (including YouTube), history, downloads, app shortcuts, hardware acceleration control and Tor and Chrononium search engines"
 license = "MIT"
 
 [dependencies]

@@ -34,7 +34,34 @@ div[class*=\"ads-wrapper\"],\
 div[id*=\"banner-ad\"],\
 div[class*=\"sponsored-ad\"],\
 aside[class*=\"ad-\"],\
-section[class*=\"advertisement\"]\
+section[class*=\"advertisement\"],\
+yt-mealbar-promo-renderer,\
+ytmusic-mealbar-promo-renderer,\
+ytmusic-statement-banner-renderer,\
+ytd-promoted-sparkles-web-renderer,\
+ytd-promoted-video-renderer,\
+ytd-display-ad-renderer,\
+ytd-ad-slot-renderer,\
+ytd-in-feed-ad-layout-renderer,\
+ytd-banner-promo-renderer,\
+ytd-statement-banner-renderer,\
+ytd-companion-slot-renderer,\
+ytd-action-companion-ad-renderer,\
+ytd-primetime-promo-renderer,\
+ytd-merch-shelf-renderer,\
+ytd-brand-video-shelf-renderer,\
+ytd-brand-video-singleton-renderer,\
+ytd-player-legacy-desktop-watch-ads-renderer,\
+ytd-engagement-panel-section-list-renderer[target-id=\"engagement-panel-ads\"],\
+ytd-rich-item-renderer:has(ytd-ad-slot-renderer),\
+ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer),\
+#masthead-ad,\
+#player-ads,\
+.html5-video-player .video-ads,\
+.html5-video-player .ytp-ad-module,\
+.html5-video-player .ytp-ad-overlay-slot,\
+.html5-video-player .ytp-ad-overlay-container,\
+.html5-video-player .ytp-ad-image-overlay\
 {display:none !important;}";
 
 /// Script injected at document start in the main frame. The style element
@@ -59,6 +86,149 @@ pub fn cosmetic_script() -> String {
 "#,
         css = COSMETIC_CSS
     )
+}
+
+/// Script injected at document start on YouTube pages. It removes ad breaks
+/// from the player responses (initial page data, fetch and XHR), hides
+/// sponsored cards with the cosmetic CSS and skips any in-player ad that
+/// still reaches the video element. Other sites return immediately.
+pub fn youtube_script() -> &'static str {
+    r##"(function () {
+  try {
+    var host = (location.hostname || '').toLowerCase();
+    var onYouTube = host === 'youtube.com' || host === 'youtube-nocookie.com'
+      || /(^|\.)youtube\.com$/.test(host) || /(^|\.)youtube-nocookie\.com$/.test(host);
+    if (!onYouTube) return;
+
+    var AD_KEYS = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
+    function stripAds(data) {
+      if (!data || typeof data !== 'object') return data;
+      try {
+        for (var i = 0; i < AD_KEYS.length; i++) {
+          if (AD_KEYS[i] in data) {
+            try { delete data[AD_KEYS[i]]; } catch (_) {}
+          }
+        }
+      } catch (_) {}
+      return data;
+    }
+    function patchText(text) {
+      if (typeof text !== 'string' || text.length < 20) return text;
+      if (text.indexOf('adPlacements') === -1 && text.indexOf('playerAds') === -1 && text.indexOf('adSlots') === -1) return text;
+      try {
+        return JSON.stringify(stripAds(JSON.parse(text)));
+      } catch (_) { return text; }
+    }
+
+    // Initial page data: YouTube assigns window.ytInitialPlayerResponse inline.
+    var initialResponse;
+    try {
+      Object.defineProperty(window, 'ytInitialPlayerResponse', {
+        configurable: true,
+        enumerable: true,
+        get: function () { return initialResponse; },
+        set: function (value) { initialResponse = stripAds(value); }
+      });
+    } catch (_) {}
+
+    // fetch() responses from the player endpoint.
+    try {
+      var nativeFetch = window.fetch;
+      if (typeof nativeFetch === 'function') {
+        window.fetch = function (input, init) {
+          var url = '';
+          try { url = typeof input === 'string' ? input : (input && input.url) || ''; } catch (_) {}
+          var pending = nativeFetch.apply(this, arguments);
+          if (url.indexOf('/youtubei/v1/player') === -1) return pending;
+          return pending.then(function (response) {
+            try {
+              if (!response || !response.ok) return response;
+              var copy = response.clone();
+              return copy.json().then(function (data) {
+                var body = JSON.stringify(stripAds(data));
+                var headers = new Headers(copy.headers);
+                headers.delete('content-length');
+                headers.delete('content-encoding');
+                if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+                return new Response(body, { status: response.status, statusText: response.statusText, headers: headers });
+              }).catch(function () { return response; });
+            } catch (_) { return response; }
+          });
+        };
+      }
+    } catch (_) {}
+
+    // XMLHttpRequest responses from the player endpoint.
+    try {
+      var proto = XMLHttpRequest.prototype;
+      var textProp = Object.getOwnPropertyDescriptor(proto, 'responseText');
+      var responseProp = Object.getOwnPropertyDescriptor(proto, 'response');
+      var nativeOpen = proto.open;
+      proto.open = function (method, url) {
+        try { this.__nucleoPlayer = String(url).indexOf('/youtubei/v1/player') !== -1; } catch (_) {}
+        return nativeOpen.apply(this, arguments);
+      };
+      if (textProp && textProp.get) {
+        Object.defineProperty(proto, 'responseText', {
+          configurable: true,
+          get: function () {
+            var text = textProp.get.call(this);
+            if (!this.__nucleoPlayer || this.readyState !== 4) return text;
+            return patchText(text);
+          }
+        });
+      }
+      if (responseProp && responseProp.get) {
+        Object.defineProperty(proto, 'response', {
+          configurable: true,
+          get: function () {
+            var value = responseProp.get.call(this);
+            if (!this.__nucleoPlayer || this.readyState !== 4 || value == null) return value;
+            if (typeof value === 'string') return patchText(value);
+            if (typeof value === 'object') return stripAds(value);
+            return value;
+          }
+        });
+      }
+    } catch (_) {}
+
+    // In-player ads that still reach the player: jump to the end and press skip.
+    function skipVideoAd() {
+      try {
+        // Close the "YouTube Premium" upsell dialog if it appears.
+        var promo = document.querySelector('yt-mealbar-promo-renderer');
+        if (promo) {
+          var dismiss = promo.querySelector('#dismiss-button button') || promo.querySelector('#dismiss-button');
+          if (dismiss) { try { dismiss.click(); } catch (_) {} }
+        }
+        var player = document.querySelector('.html5-video-player');
+        if (!player) return;
+        var showing = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
+        if (showing) {
+          var video = player.querySelector('video.html5-main-video') || player.querySelector('video');
+          if (video) {
+            try {
+              if (isFinite(video.duration) && video.duration > 0) video.currentTime = video.duration;
+            } catch (_) {}
+          }
+          var buttons = player.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-overlay-close-button, .ytp-ad-overlay-close-container');
+          for (var i = 0; i < buttons.length; i++) {
+            try { buttons[i].click(); } catch (_) {}
+          }
+        }
+        var overlays = document.querySelectorAll('.ytp-ad-overlay-slot, .ytp-ad-image-overlay, .ytp-ad-overlay-container');
+        for (var j = 0; j < overlays.length; j++) {
+          try { overlays[j].style.display = 'none'; } catch (_) {}
+        }
+      } catch (_) {}
+    }
+    document.addEventListener('yt-navigate-finish', skipVideoAd);
+    document.addEventListener('yt-page-data-updated', skipVideoAd);
+    document.addEventListener('DOMContentLoaded', skipVideoAd, { once: true });
+    setInterval(skipVideoAd, 300);
+  } catch (_) {}
+})();
+"##
 }
 
 /// Well-known ad, tracking and analytics domains. Matching is done on the host
@@ -284,6 +454,26 @@ fn host_is_blocked(raw_host: &str) -> bool {
     false
 }
 
+/// YouTube ad and tracking endpoints served from YouTube's own hosts.
+/// Video streams (`googlevideo.com`) are never blocked.
+fn is_youtube_ad_url(host: &str, url: &Url) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let youtube = host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host == "youtube-nocookie.com"
+        || host.ends_with(".youtube-nocookie.com");
+    if !youtube {
+        return false;
+    }
+    let path = url.path();
+    path.starts_with("/pagead/")
+        || path == "/pagead"
+        || path.starts_with("/api/stats/ads")
+        || path.starts_with("/get_midroll_")
+        || path == "/ptracking"
+        || path.contains("/youtubei/v1/player/ad_break")
+}
+
 /// Decide whether a request URL should be blocked before it is sent.
 pub fn should_block_url(raw_url: &str) -> bool {
     let Ok(url) = Url::parse(raw_url) else {
@@ -295,7 +485,7 @@ pub fn should_block_url(raw_url: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    host_is_blocked(host)
+    host_is_blocked(host) || is_youtube_ad_url(host, &url)
 }
 
 /// Attach the native blocker to a WebView2 instance. Every blocked request
@@ -395,10 +585,38 @@ mod tests {
     }
 
     #[test]
+    fn blocks_youtube_ad_endpoints_but_not_video_streams() {
+        assert!(should_block_url("https://www.youtube.com/pagead/adview?ai=abc"));
+        assert!(should_block_url("https://www.youtube.com/api/stats/ads?x=1"));
+        assert!(should_block_url("https://www.youtube.com/get_midroll_info?x=1"));
+        assert!(should_block_url("https://www.youtube.com/ptracking?x=1"));
+        assert!(should_block_url("https://www.youtube.com/youtubei/v1/player/ad_break?x=1"));
+        assert!(!should_block_url("https://www.youtube.com/watch?v=abc"));
+        assert!(!should_block_url("https://www.youtube.com/youtubei/v1/player?key=1"));
+        assert!(!should_block_url("https://rr1---sn-abc.googlevideo.com/videoplayback?id=1"));
+        assert!(!should_block_url("https://i.ytimg.com/vi/abc/hqdefault.jpg"));
+    }
+
+    #[test]
     fn cosmetic_script_and_css_are_present() {
         let script = cosmetic_script();
         assert!(COSMETIC_CSS.contains("adsbygoogle"));
+        assert!(COSMETIC_CSS.contains("ytd-ad-slot-renderer"));
+        assert!(COSMETIC_CSS.contains("ytd-promoted-sparkles-web-renderer"));
         assert!(script.contains("nucleo-adblock-style"));
         assert!(script.contains("adsbygoogle"));
+    }
+
+    #[test]
+    fn youtube_script_strips_player_ads_and_skips_video_ads() {
+        let script = youtube_script();
+        assert!(script.contains("ytInitialPlayerResponse"));
+        assert!(script.contains("adPlacements"));
+        assert!(script.contains("playerAds"));
+        assert!(script.contains("/youtubei/v1/player"));
+        assert!(script.contains("ad-showing"));
+        assert!(script.contains("ytp-ad-skip-button"));
+        assert!(script.contains("yt-mealbar-promo-renderer"));
+        assert!(script.contains("youtube.com"));
     }
 }

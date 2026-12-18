@@ -18,12 +18,17 @@ Switch engines with the pill at the top right or from the start page. Your
 choice is remembered.
 
 FEATURES
-- Native ad blocker: blocks ad and tracker requests and hides common ad slots.
+- Native ad blocker: blocks ad and tracker requests, hides common ad slots and
+  removes YouTube ads (in-video ads, sponsored cards and the Premium upsell).
   The menu (top right) shows how many requests were blocked this session.
 - Start page with shortcuts to the most used apps.
 - Menu (top right): New tab, History, Downloads and Settings.
 - History and Downloads pages keep their data between sessions.
-- Settings: switch the interface between English and Spanish instantly.
+- Settings: switch the interface between English and Spanish instantly, and
+  turn hardware acceleration on or off (restart Núcleo to apply).
+- Low RAM: hidden tabs are suspended and release their memory until you return
+  to them.
+- The title bar always shows "Núcleo"; the page title stays in the tab.
 
 SHORTCUTS
 - Ctrl+L: address bar
@@ -37,7 +42,7 @@ SHORTCUTS
 - /: focus the start page search box
 
 YOUR DATA
-- Settings: %APPDATA%\Nucleo\config.txt
+- Settings (engine, language, hardware acceleration): %APPDATA%\Nucleo\config.txt
 - History: %APPDATA%\Nucleo\history.txt
 - Downloads: %APPDATA%\Nucleo\downloads.txt
 - Web profile (cache, cookies): %LOCALAPPDATA%\Nucleo\WebView2

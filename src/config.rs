@@ -8,6 +8,7 @@ use crate::i18n::Language;
 pub struct Config {
     pub engine: EngineId,
     pub language: Language,
+    pub hardware_acceleration: bool,
 }
 
 impl Default for Config {
@@ -15,7 +16,16 @@ impl Default for Config {
         Self {
             engine: EngineId::Tor,
             language: Language::En,
+            hardware_acceleration: true,
         }
+    }
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" | "enabled" | "si" | "sí" => Some(true),
+        "0" | "false" | "off" | "no" | "disabled" => Some(false),
+        _ => None,
     }
 }
 
@@ -77,6 +87,12 @@ pub fn parse(text: &str) -> Config {
                     config.language = language;
                 }
             }
+            "hardware_acceleration" | "hardware-acceleration" | "gpu" | "acceleracion"
+            | "aceleracion" | "aceleración" => {
+                if let Some(enabled) = parse_bool(value) {
+                    config.hardware_acceleration = enabled;
+                }
+            }
             _ => {}
         }
     }
@@ -85,9 +101,10 @@ pub fn parse(text: &str) -> Config {
 
 pub fn serialize(config: &Config) -> String {
     format!(
-        "engine={}\nlanguage={}\n",
+        "engine={}\nlanguage={}\nhardware_acceleration={}\n",
         config.engine.id(),
-        config.language.id()
+        config.language.id(),
+        if config.hardware_acceleration { "on" } else { "off" }
     )
 }
 
@@ -187,6 +204,7 @@ mod tests {
         let config = parse("engine=chrononium\n");
         assert_eq!(config.engine, EngineId::Chrononium);
         assert_eq!(config.language, Language::En);
+        assert!(config.hardware_acceleration);
     }
 
     #[test]
@@ -194,11 +212,23 @@ mod tests {
         let config = Config {
             engine: EngineId::Chrononium,
             language: Language::Es,
+            hardware_acceleration: false,
         };
         let text = serialize(&config);
         assert!(text.contains("engine=chrononium"));
         assert!(text.contains("language=es"));
+        assert!(text.contains("hardware_acceleration=off"));
         assert_eq!(parse(&text), config);
+    }
+
+    #[test]
+    fn hardware_acceleration_accepts_common_values() {
+        assert!(!parse("hardware_acceleration=off\n").hardware_acceleration);
+        assert!(!parse("hardware_acceleration=false\n").hardware_acceleration);
+        assert!(!parse("hardware_acceleration=0\n").hardware_acceleration);
+        assert!(parse("hardware_acceleration=on\n").hardware_acceleration);
+        assert!(parse("hardware_acceleration=1\n").hardware_acceleration);
+        assert!(parse("hardware_acceleration=maybe\n").hardware_acceleration);
     }
 
     #[test]

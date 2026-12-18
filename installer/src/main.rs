@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const APP_NAME: &str = "Núcleo";
-const APP_VERSION: &str = "0.2.0";
+const APP_VERSION: &str = "0.3.0";
 const APP_EXE: &str = "nucleo.exe";
 const LOADER_DLL: &str = "WebView2Loader.dll";
 const UNINSTALL_CMD: &str = "Uninstall.cmd";

@@ -425,6 +425,27 @@ impl Language {
             Language::Es => "Los cambios se aplican al instante.",
         }
     }
+
+    pub fn settings_hardware(self) -> &'static str {
+        match self {
+            Language::En => "Hardware acceleration",
+            Language::Es => "Aceleración de hardware",
+        }
+    }
+
+    pub fn settings_hardware_desc(self) -> &'static str {
+        match self {
+            Language::En => "Use the graphics card to render pages and video. When off, pages use software rendering.",
+            Language::Es => "Usa la tarjeta gráfica para dibujar páginas y vídeo. Si está desactivada, las páginas usan renderizado por software.",
+        }
+    }
+
+    pub fn settings_hardware_restart(self) -> &'static str {
+        match self {
+            Language::En => "Restart Núcleo to apply this change.",
+            Language::Es => "Reinicia Núcleo para aplicar este cambio.",
+        }
+    }
 }
 
 #[cfg(test)]

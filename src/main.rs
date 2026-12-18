@@ -163,7 +163,6 @@ struct App {
     browser: Option<Browser>,
     ui: UiState,
     repaint_deadline: Option<Instant>,
-    last_title: String,
     exit_requested: bool,
 }
 
@@ -177,20 +176,7 @@ impl App {
             browser: None,
             ui: UiState::new(),
             repaint_deadline: None,
-            last_title: String::new(),
             exit_requested: false,
-        }
-    }
-
-    fn sync_window_title(&mut self) {
-        let (Some(gl_window), Some(browser)) = (self.gl_window.as_ref(), self.browser.as_ref())
-        else {
-            return;
-        };
-        let title = browser.window_title();
-        if title != self.last_title {
-            gl_window.window().set_title(&title);
-            self.last_title = title;
         }
     }
 
@@ -245,7 +231,6 @@ impl App {
         {
             browser.sync_layout(gl_window.window(), ui_height, side_panel);
         }
-        self.sync_window_title();
     }
 
     fn apply_actions(&mut self, actions: Vec<UiAction>) {
@@ -360,10 +345,7 @@ impl App {
                 UiAction::SelectEngine(engine) => {
                     let was_editing = ui.editing;
                     browser.set_engine(engine);
-                    config::save(&config::Config {
-                        engine,
-                        language: browser.language,
-                    });
+                    config::save(&browser.config());
                     ui.on_engine_changed(browser, false);
                     if was_editing {
                         browser.focus_parent_active();
@@ -517,10 +499,7 @@ impl App {
             BrowserEvent::SelectEngine { engine } => {
                 if browser.engine != engine {
                     browser.set_engine(engine);
-                    config::save(&config::Config {
-                        engine,
-                        language: browser.language,
-                    });
+                    config::save(&browser.config());
                     ui.on_engine_changed(browser, true);
                     browser.focus_active();
                 }
@@ -528,15 +507,21 @@ impl App {
             BrowserEvent::SetLanguage { language } => {
                 if browser.language != language {
                     browser.set_language(language);
-                    config::save(&config::Config {
-                        engine: browser.engine,
-                        language,
-                    });
+                    config::save(&browser.config());
                     ui.editing = false;
                     ui.close_overlays();
                     ui.sync_to_active(browser);
                     browser.update_history_flags();
                     browser.focus_active();
+                }
+            }
+            BrowserEvent::SetHardwareAcceleration { enabled } => {
+                if browser.hardware_acceleration() != enabled {
+                    browser.set_hardware_acceleration(enabled);
+                    config::save(&browser.config());
+                    if !ui.editing && on_internal(browser, TabKind::Settings) {
+                        browser.focus_active();
+                    }
                 }
             }
             BrowserEvent::OpenUrl { url } => {
@@ -631,7 +616,6 @@ impl ApplicationHandler<UserEvent> for App {
                 "Could not start the web engine (WebView2): {error}"
             )),
         };
-        self.last_title = browser.window_title();
         self.ui.begin_new_tab(&browser);
 
         self.gl_window = Some(gl_window);
@@ -641,7 +625,6 @@ impl ApplicationHandler<UserEvent> for App {
 
         if let Some(gl_window) = self.gl_window.as_ref() {
             let window = gl_window.window();
-            gl_window.window().set_title(&self.last_title);
             window.set_visible(true);
             window.request_redraw();
         }
@@ -708,7 +691,6 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Browser(event) => {
                 self.handle_browser_event(event);
-                self.sync_window_title();
                 if let Some(gl_window) = self.gl_window.as_ref() {
                     gl_window.window().request_redraw();
                 }

@@ -231,6 +231,23 @@ const BASE_CSS: &str = r#"
   .optSub { margin-top: 1px; font-size: 12px; color: #7d8ba1; }
   .optCheck { margin-left: auto; color: var(--accent); opacity: 0; }
   .option.active .optCheck { opacity: 1; }
+  .settingText { flex: 1; min-width: 0; }
+  .switch {
+    width: 46px; height: 26px; flex: 0 0 46px; margin-top: 3px; padding: 0;
+    position: relative; border-radius: 999px; cursor: pointer;
+    border: 1px solid #334055; background: #1a2232;
+    transition: background .15s ease, border-color .15s ease;
+  }
+  .switch .knob {
+    position: absolute; top: 2px; left: 2px; width: 20px; height: 20px;
+    border-radius: 50%; background: #8a98ad;
+    transition: transform .15s ease, background .15s ease;
+  }
+  .switch.on { background: rgba(var(--accent-rgb), .22); border-color: var(--accent); }
+  .switch.on .knob { transform: translateX(20px); background: var(--accent); }
+  .switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .card + .card { margin-top: 14px; }
+  .inCard { margin: 0; padding: 0 18px 14px 68px; }
   @media (max-width: 680px) {
     .page { padding: 20px 18px 44px; }
     h1 { font-size: 28px; }
@@ -711,7 +728,7 @@ pub fn downloads_html(language: Language, downloads: &Downloads) -> String {
 
 // ── Settings page ────────────────────────────────────────────────────────────
 
-pub fn settings_html(language: Language) -> String {
+pub fn settings_html(language: Language, hardware_acceleration: bool) -> String {
     let mut options = String::new();
     for option in Language::ALL {
         let active = option == language;
@@ -736,6 +753,7 @@ pub fn settings_html(language: Language) -> String {
         ));
     }
 
+    let hw_on = hardware_acceleration;
     let body = format!(
         r#"
   <section class="card" role="radiogroup" aria-label="{language_label}">
@@ -743,7 +761,7 @@ pub fn settings_html(language: Language) -> String {
       <div class="settingIcon">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.5 12h17M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
       </div>
-      <div>
+      <div class="settingText">
         <h3 class="settingTitle">{language_label}</h3>
         <p class="settingDesc">{language_desc}</p>
       </div>
@@ -751,11 +769,31 @@ pub fn settings_html(language: Language) -> String {
     {options}
   </section>
   <p class="note">{applied}</p>
+  <section class="card">
+    <div class="settingRow">
+      <div class="settingIcon">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>
+      </div>
+      <div class="settingText">
+        <h3 class="settingTitle">{hardware_label}</h3>
+        <p class="settingDesc">{hardware_desc}</p>
+      </div>
+      <button type="button" class="switch {hw_class}" id="hwToggle" role="switch" aria-checked="{hw_checked}" aria-label="{hardware_label}">
+        <span class="knob"></span>
+      </button>
+    </div>
+    <p class="note inCard">{hardware_restart}</p>
+  </section>
 "#,
         language_label = escape_html(language.settings_language()),
         language_desc = escape_html(language.settings_language_desc()),
         options = options,
         applied = escape_html(language.settings_language_applied()),
+        hardware_label = escape_html(language.settings_hardware()),
+        hardware_desc = escape_html(language.settings_hardware_desc()),
+        hardware_restart = escape_html(language.settings_hardware_restart()),
+        hw_class = if hw_on { "on" } else { "" },
+        hw_checked = if hw_on { "true" } else { "false" },
     );
 
     let script = r#"
@@ -765,6 +803,15 @@ pub fn settings_html(language: Language) -> String {
       try { window.__nucleoIpc('lang:' + option.dataset.lang); } catch (_) {}
     });
   });
+  const hwToggle = document.getElementById('hwToggle');
+  if (hwToggle) {
+    hwToggle.addEventListener('click', () => {
+      const next = !hwToggle.classList.contains('on');
+      hwToggle.classList.toggle('on', next);
+      hwToggle.setAttribute('aria-checked', next ? 'true' : 'false');
+      try { window.__nucleoIpc('hwaccel:' + (next ? 'on' : 'off')); } catch (_) {}
+    });
+  }
 "#;
     page_shell(language, language.settings(), &body, script)
 }
@@ -837,8 +884,8 @@ mod tests {
     fn downloads_page_lists_entries_in_both_languages() {
         let downloads = Downloads::from_test_entries(vec![DownloadEntry {
             id: 7,
-            url: "https://example.com/Nucleo-0.2.0.zip".to_string(),
-            path: "C:\\Users\\Test User\\Downloads\\Nucleo-0.2.0.zip".to_string(),
+            url: "https://example.com/Nucleo-0.3.0.zip".to_string(),
+            path: "C:\\Users\\Test User\\Downloads\\Nucleo-0.3.0.zip".to_string(),
             state: DownloadState::Completed,
             started_at: 1_700_000_000,
             size: Some(2_727_943),
@@ -847,7 +894,7 @@ mod tests {
         assert!(en.contains("<h1>Downloads</h1>"));
         assert!(en.contains("Search downloads"));
         assert!(en.contains("\"state\":\"done\""));
-        assert!(en.contains("Nucleo-0.2.0.zip"));
+        assert!(en.contains("Nucleo-0.3.0.zip"));
         let es = downloads_html(Language::Es, &downloads);
         assert!(es.contains("<h1>Descargas</h1>"));
         assert!(es.contains("Buscar en descargas"));
@@ -858,14 +905,27 @@ mod tests {
 
     #[test]
     fn settings_page_marks_active_language() {
-        let en = settings_html(Language::En);
+        let en = settings_html(Language::En, true);
         assert!(en.contains("<h1>Settings</h1>"));
         assert!(en.contains("Choose the language for Núcleo."));
         assert!(en.contains("data-lang=\"en\" role=\"radio\" aria-checked=\"true\""));
         assert!(en.contains("data-lang=\"es\" role=\"radio\" aria-checked=\"false\""));
-        let es = settings_html(Language::Es);
+        let es = settings_html(Language::Es, true);
         assert!(es.contains("<h1>Configuración</h1>"));
         assert!(es.contains("Elige el idioma de Núcleo."));
         assert!(es.contains("data-lang=\"es\" role=\"radio\" aria-checked=\"true\""));
+    }
+
+    #[test]
+    fn settings_page_shows_hardware_acceleration_switch() {
+        let on = settings_html(Language::En, true);
+        assert!(on.contains("Hardware acceleration"));
+        assert!(on.contains("class=\"switch on\" id=\"hwToggle\" role=\"switch\" aria-checked=\"true\""));
+        assert!(on.contains("Restart Núcleo to apply this change."));
+        let off = settings_html(Language::En, false);
+        assert!(off.contains("class=\"switch \" id=\"hwToggle\" role=\"switch\" aria-checked=\"false\""));
+        let es = settings_html(Language::Es, false);
+        assert!(es.contains("Aceleración de hardware"));
+        assert!(es.contains("Reinicia Núcleo para aplicar este cambio."));
     }
 }

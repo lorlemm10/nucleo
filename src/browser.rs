@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
 use wry::dpi::{LogicalPosition, LogicalSize};
-use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+use wry::{
+    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+    WebViewBuilderExtWindows,
+};
 
 use crate::UserEvent;
 use crate::adblock;
@@ -96,6 +99,7 @@ pub enum BrowserEvent {
     BlurChrome { tab: u64 },
     SelectEngine { engine: EngineId },
     SetLanguage { language: Language },
+    SetHardwareAcceleration { enabled: bool },
     OpenUrl { url: String },
     HistoryDelete { url: String },
     HistoryClear,
@@ -116,11 +120,99 @@ pub struct Tab {
     pub can_back: bool,
     pub can_forward: bool,
     pub webview: WebView,
+    /// True after the hidden tab was parked (low memory target + suspend).
+    suspended: bool,
+    /// A local page changed while the tab was parked; reload it on wake.
+    needs_reload: bool,
 }
 
 impl Tab {
     pub fn is_start(&self) -> bool {
         self.kind.is_start()
+    }
+
+    /// Hide a tab that is no longer active and release its memory: lower the
+    /// WebView2 memory target and ask WebView2 to suspend the renderer.
+    fn park(&mut self) {
+        let _ = self.webview.set_visible(false);
+        if self.suspended {
+            return;
+        }
+        set_memory_target(&self.webview, true);
+        suspend_webview(&self.webview);
+        self.suspended = true;
+    }
+
+    /// Bring a parked tab back before it is shown again.
+    fn wake(&mut self) {
+        if self.suspended {
+            resume_webview(&self.webview);
+            self.suspended = false;
+        }
+        set_memory_target(&self.webview, false);
+    }
+}
+
+/// Extra Chromium switches for WebView2: less background work, one renderer
+/// process per site and software rendering when hardware acceleration is off.
+fn browser_arguments(hardware_acceleration: bool) -> String {
+    let mut args = String::from(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --disable-background-networking --disable-component-update --disable-sync \
+         --no-first-run --no-default-browser-check --process-per-site",
+    );
+    if !hardware_acceleration {
+        args.push_str(" --disable-gpu");
+    }
+    args
+}
+
+/// Lower the memory target of a hidden tab (WebView2 116 and newer).
+fn set_memory_target(webview: &WebView, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    };
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+
+    let raw = webview.webview();
+    if let Ok(webview19) = raw.cast::<ICoreWebView2_19>() {
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        let _ = unsafe { webview19.SetMemoryUsageTargetLevel(level) };
+    }
+}
+
+/// Ask WebView2 to suspend a hidden tab, which releases renderer memory.
+fn suspend_webview(webview: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+
+    let raw = webview.webview();
+    if let Ok(webview3) = raw.cast::<ICoreWebView2_3>() {
+        let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+        let _ = unsafe { webview3.TrySuspend(&handler) };
+    }
+}
+
+/// Resume a suspended tab before it is shown again.
+fn resume_webview(webview: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+
+    let raw = webview.webview();
+    if let Ok(webview3) = raw.cast::<ICoreWebView2_3>() {
+        let mut suspended = windows::core::BOOL(0);
+        if unsafe { webview3.IsSuspended(&mut suspended) }.is_ok() && suspended.as_bool() {
+            let _ = unsafe { webview3.Resume() };
+        }
     }
 }
 
@@ -129,6 +221,7 @@ pub struct Browser {
     pub active: usize,
     pub engine: EngineId,
     pub language: Language,
+    hardware_acceleration: bool,
     history: History,
     downloads: Downloads,
     blocked: Arc<AtomicU64>,
@@ -154,6 +247,7 @@ impl Browser {
             active: 0,
             engine: config.engine,
             language: config.language,
+            hardware_acceleration: config.hardware_acceleration,
             history: History::load(),
             downloads: Downloads::load(),
             blocked: Arc::new(AtomicU64::new(0)),
@@ -188,13 +282,17 @@ impl Browser {
         }
     }
 
-    pub fn window_title(&self) -> String {
-        let page = self
-            .active_tab()
-            .map(|tab| tab.title.trim())
-            .filter(|title| !title.is_empty())
-            .unwrap_or(self.language.new_tab());
-        format!("{page} — Núcleo")
+    pub fn hardware_acceleration(&self) -> bool {
+        self.hardware_acceleration
+    }
+
+    /// Current settings, ready to save with [`config::save`].
+    pub fn config(&self) -> Config {
+        Config {
+            engine: self.engine,
+            language: self.language,
+            hardware_acceleration: self.hardware_acceleration,
+        }
     }
 
     /// Number of requests blocked by the native ad blocker in this session.
@@ -236,7 +334,9 @@ impl Browser {
             TabKind::Start => start_page_html(self.engine, self.language),
             TabKind::History => pages::history_html(self.language, &self.history),
             TabKind::Downloads => pages::downloads_html(self.language, &self.downloads),
-            TabKind::Settings => pages::settings_html(self.language),
+            TabKind::Settings => {
+                pages::settings_html(self.language, self.hardware_acceleration)
+            }
             TabKind::Web => String::new(),
         };
         html.replace("%%IPC_TOKEN%%", &self.ipc_token)
@@ -246,6 +346,7 @@ impl Browser {
     fn reload_internal(&mut self, kinds: &[TabKind]) {
         let engine = self.engine;
         let language = self.language;
+        let hardware_acceleration = self.hardware_acceleration;
         let token = self.ipc_token.clone();
         for tab in &mut self.tabs {
             if !kinds.contains(&tab.kind) || !tab.kind.is_internal() {
@@ -255,7 +356,7 @@ impl Browser {
                 TabKind::Start => start_page_html(engine, language),
                 TabKind::History => pages::history_html(language, &self.history),
                 TabKind::Downloads => pages::downloads_html(language, &self.downloads),
-                TabKind::Settings => pages::settings_html(language),
+                TabKind::Settings => pages::settings_html(language, hardware_acceleration),
                 TabKind::Web => continue,
             };
             let html = html.replace("%%IPC_TOKEN%%", &token);
@@ -268,6 +369,34 @@ impl Browser {
             };
             tab.url.clear();
             tab.loading = false;
+            if tab.suspended {
+                // Loading HTML would resume the parked WebView and undo the
+                // RAM saving. Remember the change and load it on wake instead.
+                tab.needs_reload = true;
+            } else {
+                tab.needs_reload = false;
+                let _ = tab.webview.load_html(&html);
+            }
+        }
+    }
+
+    /// Resume a parked tab and load any local page that changed while it was
+    /// hidden.
+    fn wake_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        tab.wake();
+        if !tab.needs_reload {
+            return;
+        }
+        tab.needs_reload = false;
+        let kind = tab.kind;
+        if !kind.is_internal() {
+            return;
+        }
+        let html = self.html_for_kind(kind);
+        if let Some(tab) = self.tabs.get_mut(index) {
             let _ = tab.webview.load_html(&html);
         }
     }
@@ -282,6 +411,7 @@ impl Browser {
         proxy: &EventLoopProxy<UserEvent>,
         blocked: Arc<AtomicU64>,
         ipc_token: &str,
+        hardware_acceleration: bool,
     ) -> wry::Result<WebView> {
         let p_nav = proxy.clone();
         let p_load = proxy.clone();
@@ -295,12 +425,17 @@ impl Browser {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
 
-        let init_script = format!("{INIT_SCRIPT}\n{}", adblock::cosmetic_script());
+        let init_script = format!(
+            "{INIT_SCRIPT}\n{}\n{}",
+            adblock::cosmetic_script(),
+            adblock::youtube_script()
+        );
         let token_prefix = format!("{ipc_token}|");
 
         let builder = WebViewBuilder::new_with_web_context(web_context)
             .with_bounds(bounds)
             .with_user_agent(USER_AGENT)
+            .with_additional_browser_args(browser_arguments(hardware_acceleration))
             .with_focused(false)
             .with_initialization_script_for_main_only(init_script, true)
             .with_navigation_handler(move |url| {
@@ -368,6 +503,16 @@ impl Browser {
                         EngineId::from_id(value).map(|engine| BrowserEvent::SelectEngine { engine })
                     } else if let Some(value) = message.strip_prefix("lang:") {
                         Language::from_id(value).map(|language| BrowserEvent::SetLanguage { language })
+                    } else if let Some(value) = message.strip_prefix("hwaccel:") {
+                        match value {
+                            "on" | "1" | "true" => {
+                                Some(BrowserEvent::SetHardwareAcceleration { enabled: true })
+                            }
+                            "off" | "0" | "false" => {
+                                Some(BrowserEvent::SetHardwareAcceleration { enabled: false })
+                            }
+                            _ => None,
+                        }
                     } else if message == "history-clear" {
                         Some(BrowserEvent::HistoryClear)
                     } else if let Some(url) = message.strip_prefix("history-delete:") {
@@ -488,11 +633,12 @@ impl Browser {
             proxy,
             self.blocked.clone(),
             &ipc_token,
+            self.hardware_acceleration,
         )
         .map_err(|error| format!("Could not create the web view: {error}"))?;
 
-        for tab in &self.tabs {
-            let _ = tab.webview.set_visible(false);
+        for tab in &mut self.tabs {
+            tab.park();
         }
 
         let _ = webview.set_bounds(bounds);
@@ -512,6 +658,8 @@ impl Browser {
             can_back: false,
             can_forward: false,
             webview,
+            suspended: false,
+            needs_reload: false,
         });
         self.active = self.tabs.len() - 1;
         Ok(id)
@@ -525,11 +673,12 @@ impl Browser {
         if index >= self.tabs.len() || index == self.active {
             return;
         }
-        if let Some(old) = self.tabs.get(self.active) {
-            let _ = old.webview.set_visible(false);
+        if let Some(old) = self.tabs.get_mut(self.active) {
+            old.park();
         }
         self.active = index;
-        if let Some(tab) = self.tabs.get(index) {
+        self.wake_tab(index);
+        if let Some(tab) = self.tabs.get_mut(index) {
             if let Some(rect) = self.last_rect {
                 let _ = tab.webview.set_bounds(rect);
             }
@@ -559,7 +708,9 @@ impl Browser {
         }
 
         if was_active {
-            if let Some(tab) = self.tabs.get(self.active) {
+            let active = self.active;
+            self.wake_tab(active);
+            if let Some(tab) = self.tabs.get_mut(active) {
                 if let Some(rect) = self.last_rect {
                     let _ = tab.webview.set_bounds(rect);
                 }
@@ -593,7 +744,9 @@ impl Browser {
         let html = match page {
             InternalPage::History => pages::history_html(self.language, &self.history),
             InternalPage::Downloads => pages::downloads_html(self.language, &self.downloads),
-            InternalPage::Settings => pages::settings_html(self.language),
+            InternalPage::Settings => {
+                pages::settings_html(self.language, self.hardware_acceleration)
+            }
         };
         let html = html.replace("%%IPC_TOKEN%%", &self.ipc_token);
         let kind = match page {
@@ -704,6 +857,16 @@ impl Browser {
         }
         self.engine = engine;
         self.reload_internal(&[TabKind::Start]);
+    }
+
+    /// Save the hardware acceleration choice. WebView2 reads it when the
+    /// browser starts, so the change applies after a restart.
+    pub fn set_hardware_acceleration(&mut self, enabled: bool) {
+        if self.hardware_acceleration == enabled {
+            return;
+        }
+        self.hardware_acceleration = enabled;
+        self.reload_internal(&[TabKind::Settings]);
     }
 
     /// Switch the interface language and refresh every local page.
