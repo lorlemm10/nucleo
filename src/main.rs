@@ -3,6 +3,7 @@
 mod account;
 mod adblock;
 mod base64;
+mod bookmarks;
 mod browser;
 mod config;
 mod crypt;
@@ -15,6 +16,7 @@ mod http;
 mod i18n;
 mod json;
 mod pages;
+mod searches;
 mod sqlite;
 mod start_page;
 mod sync;
@@ -35,9 +37,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Icon, Theme, Window, WindowId};
 
-use browser::{Browser, BrowserEvent, NewTabContent, TabKind};
+use browser::{BASE_CHROME_HEIGHT, Browser, BrowserEvent, NewTabContent, TabKind};
 use history::is_web_url;
-use pages::InternalPage;
+use pages::{InternalPage, SettingsTab};
 use ui::{UiAction, UiState};
 
 /// Events delivered to the winit loop from egui and from WebView2 callbacks.
@@ -47,6 +49,8 @@ pub enum UserEvent {
     Repaint(Duration),
     /// Something happened inside a WebView.
     Browser(BrowserEvent),
+    /// Google autocomplete results for the address bar.
+    Suggestions { query: String, items: Vec<String> },
 }
 
 // ── OpenGL window (winit + glutin) ───────────────────────────────────────────
@@ -214,7 +218,7 @@ impl App {
             let window = gl_window.window();
 
             ui.prepare(browser);
-            browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+            browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
 
             let mut actions = Vec::new();
             egui.run(window, |root_ui| {
@@ -233,9 +237,21 @@ impl App {
             actions
         };
 
+        // Address-bar suggestions: ask Google once the typing pause elapsed.
+        if let Some(query) = self.ui.take_google_request() {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                let items = fetch_google_suggestions(&query);
+                let _ = proxy.send_event(UserEvent::Suggestions { query, items });
+            });
+        }
+
         self.apply_actions(actions);
 
-        let ui_height = self.ui.chrome_height();
+        let ui_height = match self.browser.as_ref() {
+            Some(browser) => self.ui.chrome_height(browser),
+            None => BASE_CHROME_HEIGHT,
+        };
         let side_panel = self.ui.side_panel_width();
         if let (Some(gl_window), Some(browser)) =
             (self.gl_window.as_ref(), self.browser.as_mut())
@@ -262,7 +278,7 @@ impl App {
         let window = gl_window.window();
         // The chrome may have opened or closed the menu or the engine picker
         // during this frame; update the WebView bounds before creating tabs.
-        browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+        browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
 
         for action in actions {
             match action {
@@ -283,7 +299,7 @@ impl App {
                 }
                 UiAction::NewTab => {
                     ui.close_overlays();
-                    browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                    browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                     match browser.create_tab(window, NewTabContent::Start, proxy, false) {
                         Ok(_) => {
                             ui.begin_new_tab(browser);
@@ -294,13 +310,13 @@ impl App {
                 }
                 UiAction::OpenInternal(page) => {
                     ui.close_overlays();
-                    browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                    browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                     match browser.create_tab(window, NewTabContent::Internal(page), proxy, true) {
                         Ok(_) => {
                             ui.sync_to_active(browser);
                             browser.update_history_flags();
                             browser.focus_active();
-                            browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                            browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                         }
                         Err(error) => eprintln!("{error}"),
                     }
@@ -387,16 +403,44 @@ impl App {
                 UiAction::InstallStore { store, id } => {
                     browser.install_store_extension(store, &id);
                 }
+                UiAction::OpenExtensionsSettings => {
+                    ui.close_overlays();
+                    browser.set_settings_tab(SettingsTab::Extensions);
+                    browser.refresh_extensions();
+                    if let Some(index) = browser
+                        .tabs
+                        .iter()
+                        .position(|tab| tab.kind == TabKind::Settings)
+                    {
+                        browser.select_tab(index);
+                        browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
+                        browser.reload_internal(&[TabKind::Settings]);
+                        ui.sync_to_active(browser);
+                        browser.update_history_flags();
+                        browser.focus_active();
+                    } else {
+                        browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
+                        match browser.create_tab(window, NewTabContent::Internal(InternalPage::Settings), proxy, true) {
+                            Ok(_) => {
+                                ui.sync_to_active(browser);
+                                browser.update_history_flags();
+                                browser.focus_active();
+                                browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
+                            }
+                            Err(error) => eprintln!("{error}"),
+                        }
+                    }
+                }
                 UiAction::OpenExtension { id, popup_only } => {
                     if let Some(url) = browser.extension_url(&id, popup_only) {
                         ui.close_overlays();
-                        browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                        browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                         match browser.create_tab(window, NewTabContent::Url(url), proxy, true) {
                             Ok(_) => {
                                 ui.sync_to_active(browser);
                                 browser.update_history_flags();
                                 browser.focus_active();
-                                browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                                browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                             }
                             Err(error) => eprintln!("{error}"),
                         }
@@ -404,7 +448,7 @@ impl App {
                 }
                 UiAction::GoogleSignIn => {
                     ui.close_overlays();
-                    browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                    browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                     match browser.create_tab(
                         window,
                         NewTabContent::Url(crate::account::GOOGLE_SIGN_IN_URL.to_string()),
@@ -415,14 +459,14 @@ impl App {
                             ui.sync_to_active(browser);
                             browser.update_history_flags();
                             browser.focus_active();
-                            browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                            browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                         }
                         Err(error) => eprintln!("{error}"),
                     }
                 }
                 UiAction::OpenAccountPage => {
                     ui.close_overlays();
-                    browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                    browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                     match browser.create_tab(
                         window,
                         NewTabContent::Url(crate::account::GOOGLE_ACCOUNT_URL.to_string()),
@@ -433,7 +477,7 @@ impl App {
                             ui.sync_to_active(browser);
                             browser.update_history_flags();
                             browser.focus_active();
-                            browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                            browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                         }
                         Err(error) => eprintln!("{error}"),
                     }
@@ -521,7 +565,7 @@ impl App {
                                 browser.update_history_flags();
                                 browser.sync_layout(
                                     window,
-                                    ui.chrome_height(),
+                                    ui.chrome_height(browser),
                                     ui.side_panel_width(),
                                 );
                             }
@@ -548,7 +592,7 @@ impl App {
                                 _ => NewTabContent::Start,
                             };
                             ui.close_overlays();
-                            browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                            browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                             if browser.create_tab(window, content, proxy, true).is_ok() {
                                 if key == "t" {
                                     ui.begin_new_tab(browser);
@@ -558,7 +602,7 @@ impl App {
                                     browser.focus_active();
                                 }
                                 browser.update_history_flags();
-                                browser.sync_layout(window, ui.chrome_height(), ui.side_panel_width());
+                                browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                             }
                         }
                     }
@@ -690,6 +734,23 @@ impl App {
                 if on_internal(browser, TabKind::Settings) && !ui.editing {
                     browser.focus_active();
                 }
+            }
+            BrowserEvent::ImportPasswordsCsv => {
+                let parent = gl_window.as_ref().and_then(|window| hwnd_of(window.window()));
+                browser.import_passwords_csv(parent);
+                if on_internal(browser, TabKind::Settings) && !ui.editing {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::ImportSessionsJson => {
+                let parent = gl_window.as_ref().and_then(|window| hwnd_of(window.window()));
+                browser.import_sessions_json(parent);
+                if on_internal(browser, TabKind::Settings) && !ui.editing {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::StoreInstall { id } => {
+                browser.store_install_from_page(&id);
             }
             BrowserEvent::ExtensionAddFolder => {
                 let parent = gl_window.as_ref().and_then(|window| hwnd_of(window.window()));
@@ -828,7 +889,7 @@ impl ApplicationHandler<UserEvent> for App {
         if let (Some(gl_window), Some(browser)) = (self.gl_window.as_ref(), self.browser.as_mut()) {
             browser.sync_layout(
                 gl_window.window(),
-                self.ui.chrome_height(),
+                self.ui.chrome_height(browser),
                 self.ui.side_panel_width(),
             );
         }
@@ -854,6 +915,15 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(gl_window) = self.gl_window.as_ref() {
+                    gl_window.window().request_redraw();
+                }
+            }
+            WindowEvent::Focused(false) => {
+                // Leaving the window closes the address-bar suggestions.
+                if let Some(browser) = self.browser.as_ref() {
+                    self.ui.on_blur_from_page(browser);
+                }
                 if let Some(gl_window) = self.gl_window.as_ref() {
                     gl_window.window().request_redraw();
                 }
@@ -892,6 +962,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if self.exit_requested {
                     event_loop.exit();
+                }
+            }
+            UserEvent::Suggestions { query, items } => {
+                self.ui.on_suggestions(query, items);
+                if let Some(gl_window) = self.gl_window.as_ref() {
+                    gl_window.window().request_redraw();
                 }
             }
         }
@@ -937,6 +1013,49 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 // ── Window helpers ───────────────────────────────────────────────────────────
+
+/// Fetch search suggestions from Google's Firefox-compatible endpoint:
+/// `[["query", "suggestion 1", ...], ...]`.
+fn fetch_google_suggestions(query: &str) -> Vec<String> {
+    let mut url = String::from("https://suggestqueries.google.com/complete/search?client=firefox&q=");
+    for byte in query.trim().as_bytes() {
+        let ch = *byte;
+        if ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b'.' | b'~') {
+            url.push(ch as char);
+        } else {
+            url.push_str(&format!("%{ch:02X}"));
+        }
+    }
+    let Ok(bytes) = crate::http::get(&url, 512 * 1024) else {
+        return Vec::new();
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let Some(root) = crate::json::parse(&text) else {
+        return Vec::new();
+    };
+    let Some(items) = root
+        .as_array()
+        .and_then(|array| array.get(1))
+        .and_then(crate::json::Json::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if let Some(text) = item.as_str() {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        }
+        if out.len() >= 5 {
+            break;
+        }
+    }
+    out
+}
 
 fn hwnd_of(window: &Window) -> Option<isize> {
     use winit::raw_window_handle::RawWindowHandle;

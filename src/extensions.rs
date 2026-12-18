@@ -21,7 +21,9 @@ use webview2_com::{
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 
 use crate::config;
+use crate::crypt;
 use crate::http;
+use crate::i18n::Language;
 use crate::json;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -422,6 +424,168 @@ pub fn install_folder(raw: &ICoreWebView2, source: &Path) -> Result<ExtensionInf
     }
 }
 
+fn read_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = *bytes.get(*pos)?;
+        *pos += 1;
+        value |= ((byte & 0x7f) as u64) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+        if shift > 63 {
+            return None;
+        }
+    }
+}
+
+/// Read the length-delimited fields of a protobuf message as `(field, bytes)`.
+fn protobuf_fields(bytes: &[u8]) -> Vec<(u64, &[u8])> {
+    let mut fields = Vec::new();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let Some(tag) = read_varint(bytes, &mut pos) else {
+            break;
+        };
+        let field = tag >> 3;
+        match tag & 7 {
+            0 => {
+                if read_varint(bytes, &mut pos).is_none() {
+                    break;
+                }
+            }
+            1 => pos = pos.saturating_add(8),
+            2 => {
+                let Some(length) = read_varint(bytes, &mut pos) else {
+                    break;
+                };
+                let length = length as usize;
+                if pos + length > bytes.len() {
+                    break;
+                }
+                fields.push((field, &bytes[pos..pos + length]));
+                pos += length;
+            }
+            5 => pos = pos.saturating_add(4),
+            _ => break,
+        }
+    }
+    fields
+}
+
+/// Extension id derived from a 16-byte id (CRX3 `crx_id`).
+fn extension_id_from_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 16 {
+        return None;
+    }
+    let mut id = String::with_capacity(32);
+    for byte in &bytes[..16] {
+        id.push((b'a' + (byte >> 4)) as char);
+        id.push((b'a' + (byte & 0x0f)) as char);
+    }
+    Some(id)
+}
+
+/// Official extension id for a CRX public key: the first 16 bytes of its
+/// SHA-256 digest, written as letters a-p.
+pub fn extension_id_from_key(key: &[u8]) -> String {
+    let digest = crypt::sha256(key);
+    extension_id_from_bytes(&digest).unwrap_or_default()
+}
+
+/// Public key embedded in a CRX2 or CRX3 header. For CRX3 the key that
+/// matches the signed `crx_id` is preferred, so the installed extension keeps
+/// its official store id.
+fn crx_public_key(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 16 || !bytes.starts_with(b"Cr24") {
+        return None;
+    }
+    let read_u32 = |offset: usize| -> u32 {
+        u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
+    };
+    let version = read_u32(4);
+    if version == 2 {
+        let key_len = read_u32(8) as usize;
+        let sig_len = read_u32(12) as usize;
+        let start = 16usize;
+        let end = start.checked_add(key_len)?;
+        if end > bytes.len() || sig_len > bytes.len() {
+            return None;
+        }
+        return Some(bytes[start..end].to_vec());
+    }
+    if version != 3 {
+        return None;
+    }
+    let header_len = read_u32(8) as usize;
+    let header_end = 12usize.checked_add(header_len)?;
+    if header_end > bytes.len() {
+        return None;
+    }
+    let header = &bytes[12..header_end];
+    let fields = protobuf_fields(header);
+    let mut keys: Vec<Vec<u8>> = Vec::new();
+    let mut target_id: Option<String> = None;
+    for (field, data) in &fields {
+        if *field == 2 || *field == 3 {
+            for (sub_field, sub_data) in protobuf_fields(data) {
+                if sub_field == 1 && !sub_data.is_empty() {
+                    keys.push(sub_data.to_vec());
+                }
+            }
+        } else if *field == 10000 {
+            for (sub_field, sub_data) in protobuf_fields(data) {
+                if sub_field == 1 {
+                    target_id = extension_id_from_bytes(sub_data);
+                }
+            }
+        }
+    }
+    if let Some(target) = target_id {
+        if let Some(key) = keys
+            .iter()
+            .find(|key| extension_id_from_key(key) == target)
+        {
+            return Some(key.clone());
+        }
+    }
+    keys.into_iter().next()
+}
+
+/// Add the CRX public key to `manifest.json` as `"key"` so Chromium gives the
+/// unpacked extension its official store id (storage, OAuth and
+/// `externally_connectable` keep working).
+fn inject_manifest_key(folder: &Path, crx: &[u8]) {
+    let Some(key) = crx_public_key(crx) else {
+        return;
+    };
+    let path = folder.join("manifest.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    if json::has_field(&text, "key") {
+        return;
+    }
+    let Some(start) = text.find('{') else {
+        return;
+    };
+    let rest = &text[start + 1..];
+    let trimmed = rest.trim_start();
+    let encoded = crate::base64::encode(&key);
+    let mut updated = String::with_capacity(text.len() + encoded.len() + 16);
+    updated.push_str(&text[..start]);
+    updated.push_str("{\"key\":\"");
+    updated.push_str(&encoded);
+    updated.push('"');
+    if !trimmed.starts_with('}') {
+        updated.push(',');
+    }
+    updated.push_str(rest);
+    let _ = std::fs::write(&path, updated);
+}
+
 fn crx_payload_offset(bytes: &[u8]) -> Result<usize, String> {
     if bytes.starts_with(b"PK\x03\x04") {
         return Ok(0);
@@ -524,6 +688,7 @@ fn unpack_crx(bytes: &[u8], stem: &str) -> Result<PathBuf, String> {
         let _ = std::fs::remove_dir_all(&destination);
         return Err(INVALID_MANIFEST.to_string());
     }
+    inject_manifest_key(&manifest_folder, bytes);
     Ok(destination)
 }
 
@@ -659,6 +824,185 @@ pub fn install_from_store(raw: &ICoreWebView2, store: Store, id: &str) -> Result
     install_crx_bytes(raw, &bytes, id)
 }
 
+/// Script injected into every web page. On Chrome Web Store and Edge Add-ons
+/// detail pages it hides the "Switch to Chrome" banner and the Chrome promo,
+/// and sends the store's own "Add to Chrome" / "Get" button to Núcleo's
+/// installer instead of the store download that fails inside WebView2.
+pub fn store_dom_script(language: Language) -> String {
+    STORE_DOM_SCRIPT.replace("%%INSTALLING%%", &crate::pages::json_string(language.store_installing()))
+}
+
+/// JavaScript that shows a toast on a store page (used after installing).
+pub fn store_toast_script(message: &str, is_error: bool) -> String {
+    format!(
+        "(function(){{try{{if(window.__nucleoStoreToast)window.__nucleoStoreToast({}, {});}}catch(_){{}}}})();",
+        crate::pages::json_string(message),
+        is_error
+    )
+}
+
+const STORE_DOM_SCRIPT: &str = r#"(function () {
+  try {
+    var host = location.hostname;
+    var isStore = host === 'chromewebstore.google.com'
+      || (host === 'chrome.google.com' && location.pathname.indexOf('/webstore') === 0)
+      || (host === 'microsoftedge.microsoft.com' && location.pathname.indexOf('/addons') === 0);
+    if (!isStore) return;
+    var INSTALLING = %%INSTALLING%%;
+    function storeId() {
+      var parts = location.pathname.split('/').filter(Boolean);
+      for (var i = parts.length - 1; i >= 0; i--) {
+        var part = parts[i].toLowerCase();
+        if (/^[a-p]{32}$/.test(part)) return part;
+      }
+      return null;
+    }
+    function toast(text, isError) {
+      var el = document.getElementById('nucleo-store-toast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'nucleo-store-toast';
+        el.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147483647;max-width:440px;background:#141a26;color:#f1f5fa;border:1px solid #2a3446;border-radius:10px;padding:10px 14px;font:13px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.45);transition:opacity .25s;';
+        document.documentElement.appendChild(el);
+      }
+      el.textContent = text;
+      el.style.borderColor = isError ? '#e9653b' : '#2a3446';
+      el.style.opacity = '1';
+      clearTimeout(window.__nucleoStoreToastTimer);
+      window.__nucleoStoreToastTimer = setTimeout(function () { el.style.opacity = '0'; }, isError ? 6000 : 3500);
+    }
+    window.__nucleoStoreToast = toast;
+    function textOf(el) {
+      return ((el.innerText || el.textContent || '') + '').replace(/\s+/g, ' ').trim();
+    }
+    // The store builds some popups inside open shadow roots, so a plain
+    // document.querySelectorAll does not see their buttons.
+    function deepAll(selector, root, out) {
+      root = root || document;
+      out = out || [];
+      try {
+        var found = root.querySelectorAll(selector);
+        for (var i = 0; i < found.length; i++) out.push(found[i]);
+        var all = root.querySelectorAll('*');
+        for (var j = 0; j < all.length; j++) {
+          if (all[j].shadowRoot) deepAll(selector, all[j].shadowRoot, out);
+        }
+      } catch (_) {}
+      return out;
+    }
+    function hidePromoCard(node) {
+      var el = node;
+      for (var depth = 0; depth < 12 && el; depth++) {
+        var text = textOf(el);
+        if (text.length > 30 && text.length < 320 && /(choose chrome|elige chrome|get chrome|obtener chrome)/i.test(text)) {
+          el.style.display = 'none';
+          if (el.dataset) el.dataset.nucleoHidden = '1';
+          return;
+        }
+        el = (el.parentNode && el.parentNode.host) ? el.parentNode.host : el.parentNode;
+      }
+    }
+    function hidePromo() {
+      var buttons = deepAll('button, a, [role="button"]');
+      for (var i = 0; i < buttons.length; i++) {
+        var el = buttons[i];
+        var label = textOf(el);
+        if (/(don['\u2019]?t use chrome|no usar chrome|no, gracias|no gracias)/i.test(label)) {
+          if (!el.dataset || !el.dataset.nucleoDismissed) {
+            if (el.dataset) el.dataset.nucleoDismissed = '1';
+            hidePromoCard(el);
+            try { el.click(); } catch (_) {}
+          }
+        }
+      }
+      var all = deepAll('div, section, aside, [role="banner"]');
+      for (var j = 0; j < all.length; j++) {
+        var el = all[j];
+        if (el.dataset && el.dataset.nucleoHidden) continue;
+        var text = textOf(el);
+        if (/^(switch to chrome to install extensions and themes|cambia a chrome para instalar extensiones y temas)\s*(install chrome|instalar chrome)?$/i.test(text)) {
+          el.style.display = 'none';
+          if (el.dataset) el.dataset.nucleoHidden = '1';
+          var parent = el.parentElement;
+          if (parent) {
+            var pt = textOf(parent);
+            if (pt.length < 120 && /install chrome/i.test(pt)) {
+              parent.style.display = 'none';
+              if (parent.dataset) parent.dataset.nucleoHidden = '1';
+            }
+          }
+        }
+      }
+      // Fallback: hide the "Choose Chrome" promo card if the dismiss button
+      // was not found.
+      var promos = deepAll('div, section, aside');
+      for (var k = 0; k < promos.length; k++) {
+        var p = promos[k];
+        if (p.dataset && p.dataset.nucleoHidden) continue;
+        var t = textOf(p);
+        if (t.length > 30 && t.length < 240 && /(choose chrome|elige chrome)/i.test(t) && !/add to (chrome|edge)|a\u00f1adir a|extensiones|extensions/i.test(t)) {
+          p.style.display = 'none';
+          if (p.dataset) p.dataset.nucleoHidden = '1';
+        }
+      }
+    }
+    function markButtons() {
+      var buttons = deepAll('button, a');
+      for (var i = 0; i < buttons.length; i++) {
+        var el = buttons[i];
+        var label = textOf(el);
+        if (/^(add to chrome|add to edge|a\u00f1adir a chrome|agregar a chrome|a\u00f1adir a edge|agregar a edge|get|obtener)$/i.test(label)) {
+          if (!el.dataset.nucleoInstall) {
+            el.dataset.nucleoInstall = '1';
+            el.title = 'Install in N\u00facleo';
+          }
+        }
+      }
+    }
+    function refresh() {
+      try { hidePromo(); markButtons(); } catch (_) {}
+    }
+    document.addEventListener('click', function (event) {
+      var id = storeId();
+      if (!id) return;
+      var path = event.composedPath ? event.composedPath() : [event.target];
+      for (var i = 0; i < path.length; i++) {
+        var el = path[i];
+        if (!el || !el.tagName) continue;
+        var tag = el.tagName.toLowerCase();
+        if (tag !== 'button' && tag !== 'a' && el.getAttribute('role') !== 'button') continue;
+        var label = textOf(el);
+        if (/^(add to chrome|add to edge|a\u00f1adir a chrome|agregar a chrome|a\u00f1adir a edge|agregar a edge|get|obtener)$/i.test(label)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          event.stopPropagation();
+          toast(INSTALLING, false);
+          try { window.ipc.postMessage('store-install:' + id); } catch (_) {}
+          return;
+        }
+      }
+    }, true);
+    var scheduled = false;
+    function schedule() {
+      if (scheduled) return;
+      scheduled = true;
+      setTimeout(function () { scheduled = false; refresh(); }, 250);
+    }
+    function start() {
+      var observer = new MutationObserver(schedule);
+      window.__nucleoStoreObserver = observer;
+      if (document.documentElement) {
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+      }
+      refresh();
+      setTimeout(refresh, 800);
+      setTimeout(refresh, 2000);
+    }
+    if (document.documentElement) start();
+    else document.addEventListener('DOMContentLoaded', start, { once: true });
+  } catch (_) {}
+})();"#;
+
 /// URL of a page inside an installed extension.
 pub fn extension_page_url(id: &str, relative: &str) -> Option<String> {
     if !config::valid_extension_id(id) {
@@ -753,5 +1097,42 @@ mod tests {
             extension_page_url(&chrome.id, "options.html").as_deref(),
             Some("chrome-extension://eimadpbcbfnmbkopoojfekhnkhdbieeh/options.html")
         );
+    }
+
+    #[test]
+    fn derives_extension_id_and_picks_matching_crx_key() {
+        assert_eq!(extension_id_from_key(b"test-key"), "gckpihaehgepkpiokicpmgbmojmemdja");
+        let key_a = b"test-key";
+        let key_b = b"other-key";
+        let id_b = extension_id_from_key(key_b);
+        let id_bytes: Vec<u8> = (0..16)
+            .map(|index| {
+                let high = id_b.as_bytes()[index * 2] - b'a';
+                let low = id_b.as_bytes()[index * 2 + 1] - b'a';
+                (high << 4) | low
+            })
+            .collect();
+        // CRX3 header: two RSA proofs and signed_header_data with crx_id.
+        let mut header = Vec::new();
+        for key in [&key_a[..], &key_b[..]] {
+            let mut proof = vec![0x0a, key.len() as u8];
+            proof.extend_from_slice(key);
+            header.push(0x12);
+            header.push(proof.len() as u8);
+            header.extend_from_slice(&proof);
+        }
+        let mut signed = vec![0x0a, 16];
+        signed.extend_from_slice(&id_bytes);
+        // Field 10000, wire type 2: tag = (10000 << 3) | 2 = 80002.
+        header.extend_from_slice(&[0x82, 0xf1, 0x04]);
+        header.push(signed.len() as u8);
+        header.extend_from_slice(&signed);
+        let mut crx = b"Cr24".to_vec();
+        crx.extend_from_slice(&3u32.to_le_bytes());
+        crx.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        crx.extend_from_slice(&header);
+        crx.extend_from_slice(b"PK\x03\x04payload");
+        assert_eq!(crx_public_key(&crx).as_deref(), Some(&key_b[..]));
+        assert_eq!(crx_payload_offset(&crx).unwrap(), 12 + header.len());
     }
 }

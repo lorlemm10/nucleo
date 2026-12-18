@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publish Núcleo on GitHub: create the repository (if needed), push main and the tag,
-# and create the v0.5.0 release with Nucleo-Setup.exe and the portable ZIP.
+# and create the v0.6.0 release with Nucleo-Setup.exe and the portable ZIP.
 #
 # Requirements: git, GitHub CLI (gh) and a signed-in session: gh auth login
 # Usage: bash scripts/publish-github.sh [repository-name]
@@ -8,10 +8,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 REPO_NAME="${1:-nucleo}"
-TAG="v0.5.0"
+TAG="v0.6.0"
 SETUP="dist/Nucleo-Setup.exe"
-ZIP="dist/Nucleo-0.5.0-win64.zip"
-NOTES="docs/release-v0.5.0.md"
+ZIP="dist/Nucleo-0.6.0-win64.zip"
+NOTES="docs/release-v0.6.0.md"
 
 GH="$(command -v gh 2>/dev/null || true)"
 if [ -z "$GH" ] && [ -x "$HOME/.local/tools/gh/bin/gh.exe" ]; then
@@ -53,12 +53,12 @@ git push origin "$TAG"
 
 if "$GH" release view "$TAG" >/dev/null 2>&1; then
   echo "==> Release $TAG already exists; updating files"
-  "$GH" release edit "$TAG" --title "Núcleo 0.5.0" --notes-file "$NOTES"
+  "$GH" release edit "$TAG" --title "Núcleo 0.6.0" --notes-file "$NOTES"
   "$GH" release upload "$TAG" "$SETUP" "$ZIP" --clobber
 else
   echo "==> Creating release $TAG"
   "$GH" release create "$TAG" "$SETUP" "$ZIP" \
-    --title "Núcleo 0.5.0" \
+    --title "Núcleo 0.6.0" \
     --notes-file "$NOTES"
 fi
 

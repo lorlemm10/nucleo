@@ -22,19 +22,27 @@ FEATURES
   ad slots and removes YouTube ads (in-video ads, sponsored cards and the
   Premium upsell). The shield button next to the menu turns it on or off (on by
   default, remembered). The menu shows how many requests were blocked.
-- Data sync (Settings > Sync data): import history, cookies, passwords and
-  personal data from Google Chrome, Edge, Brave and Firefox. Passwords and
-  personal data are stored encrypted with Windows DPAPI and offered on matching
-  sites with a "Fill with Núcleo" button. Firefox entries and older Chromium
-  entries are imported; cookies and passwords from recent Chrome, Edge and
-  Brave versions use app-bound encryption and are skipped. Close Brave before
-  syncing its cookies.
+- Data sync (Settings > Sync data): import bookmarks, history, previous
+  searches, cookies, passwords and personal data from Google Chrome, Edge,
+  Brave and Firefox. Also imports passwords from a Chromium CSV
+  (name,url,username,password,note) and cookies from a Cookie-Editor JSON file.
+  Passwords and personal data are stored encrypted with Windows DPAPI, shown
+  with their type (Password, Email, Phone, Address...) plus page name, URL and
+  source, and offered on matching sites with a "Fill with Núcleo" button.
+  Firefox entries and older Chromium entries are imported; cookies and
+  passwords from recent Chrome, Edge and Brave versions use app-bound
+  encryption and are skipped. Close Brave before syncing its cookies.
+- Address-bar suggestions: click or type in the address bar to see matching
+  previous searches, bookmarks and history (each with its own icon, title and
+  URL) plus Google suggestions. Use Up/Down, Enter or the mouse; Esc closes it.
 - Google account: the G button at the top right signs in with Google, shows
   the linked state, opens your account and signs out.
 - Extensions: open an extension page in Chrome Web Store or Edge Add-ons and
-  press the puzzle button next to the address bar to install it directly. The
-  floating panel pins, configures and uninstalls extensions. You can also
-  install from an unpacked folder or a .crx / ZIP file in Settings > Extensions.
+  press "Add to Chrome" on the page (or Install in the puzzle popup). Núcleo
+  downloads and installs it directly, hides the Chrome banner and keeps the
+  official store ID. The small popup under the puzzle button pins, configures
+  and uninstalls extensions; "Manage extensions" opens Settings > Extensions.
+  You can also install from an unpacked folder or a .crx / ZIP file there.
 - Page theme (Settings > General): force every page to light or dark, or follow
   each site automatically.
 - Start page with shortcuts to the most used apps and a gear button to change

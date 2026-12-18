@@ -10,21 +10,25 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
+use url::Url;
+
 use crate::UserEvent;
 use crate::account;
 use crate::adblock;
+use crate::bookmarks::{BookmarkEntry, Bookmarks};
 use crate::config::{self, Config, PageTheme};
 use crate::dialogs;
 use crate::downloads::{self, DownloadState, Downloads};
 use crate::engines::{EngineId, Target, clean_title, host_title, resolve_target};
 use crate::extensions::{self, ExtensionInfo, Store, StoreExtension};
-use crate::history::{History, is_web_url, now_unix};
+use crate::history::{History, HistoryEntry, is_web_url, now_unix};
 use crate::i18n::Language;
 use crate::pages::{self, InternalPage, SettingsData, SettingsTab};
+use crate::searches::{SearchEntry, SearchTerms};
 use crate::start_page::start_page_html;
 use crate::sync::{self, BrowserKind, SyncReport};
 use crate::theme;
-use crate::vault::Vault;
+use crate::vault::{NewLogin, Vault};
 
 /// Base height of the Rust-drawn browser chrome (tab strip + navigation bar).
 pub const BASE_CHROME_HEIGHT: f32 = 98.0;
@@ -116,6 +120,9 @@ pub enum BrowserEvent {
     BackgroundPhoto,
     BackgroundReset,
     Sync { target: String },
+    ImportPasswordsCsv,
+    ImportSessionsJson,
+    StoreInstall { id: String },
     ExtensionAddFolder,
     ExtensionAddCrx,
     ExtensionToggle { id: String, enabled: bool },
@@ -265,9 +272,12 @@ pub struct Browser {
     background_notice: Option<String>,
     settings_tab: SettingsTab,
     last_sync: Vec<SyncReport>,
+    import_notice: Option<(bool, String)>,
     extension_notice: Option<(bool, String)>,
     vault: Vault,
     history: History,
+    bookmarks: Bookmarks,
+    searches: SearchTerms,
     downloads: Downloads,
     blocked: Arc<AtomicU64>,
     ipc_token: String,
@@ -304,9 +314,12 @@ impl Browser {
             background_notice: None,
             settings_tab: SettingsTab::General,
             last_sync: Vec::new(),
+            import_notice: None,
             extension_notice: None,
             vault: Vault::load(),
             history: History::load(),
+            bookmarks: Bookmarks::load(),
+            searches: SearchTerms::load(),
             downloads: Downloads::load(),
             blocked: Arc::new(AtomicU64::new(0)),
             ipc_token: session_token(),
@@ -369,6 +382,18 @@ impl Browser {
 
     pub fn google_linked(&self) -> bool {
         self.google_linked
+    }
+
+    pub fn history_entries(&self) -> &[HistoryEntry] {
+        self.history.entries()
+    }
+
+    pub fn bookmark_entries(&self) -> &[BookmarkEntry] {
+        self.bookmarks.entries()
+    }
+
+    pub fn search_entries(&self) -> &[SearchEntry] {
+        self.searches.entries()
     }
 
     pub fn extensions_snapshot(&self) -> &[ExtensionInfo] {
@@ -438,6 +463,7 @@ impl Browser {
             tab: self.settings_tab,
             sync_sources: sync::sources(),
             sync_reports: self.last_sync.clone(),
+            import_notice: self.import_notice.clone(),
             extensions: self.extensions_cache.clone(),
             extensions_error: self.extensions_error.clone(),
             extension_message,
@@ -573,6 +599,7 @@ impl Browser {
         ipc_token: &str,
         hardware_acceleration: bool,
         page_theme: PageTheme,
+        language: Language,
     ) -> wry::Result<(WebView, Option<String>, Option<String>)> {
         let p_nav = proxy.clone();
         let p_load = proxy.clone();
@@ -705,6 +732,10 @@ impl Browser {
                         Some(BrowserEvent::Sync {
                             target: value.to_string(),
                         })
+                    } else if message == "import-passwords-csv" {
+                        Some(BrowserEvent::ImportPasswordsCsv)
+                    } else if message == "import-sessions-json" {
+                        Some(BrowserEvent::ImportSessionsJson)
                     } else if message == "ext-add-folder" {
                         Some(BrowserEvent::ExtensionAddFolder)
                     } else if message == "ext-add-crx" {
@@ -753,6 +784,12 @@ impl Browser {
                     } else {
                         None
                     }
+                } else if let Some(id) = message.strip_prefix("store-install:") {
+                    // Sent by the store helper script; the browser checks that
+                    // the id belongs to the store page in the active tab.
+                    Some(BrowserEvent::StoreInstall {
+                        id: id.to_string(),
+                    })
                 } else {
                     None
                 };
@@ -780,6 +817,11 @@ impl Browser {
         } else {
             None
         };
+        // Store pages get a small helper: it hides the "Switch to Chrome"
+        // banner and sends the store's own install button to Núcleo.
+        if let Err(error) = adblock::add_document_script(&webview, &extensions::store_dom_script(language)) {
+            eprintln!("store script: {error}");
+        }
         theme::apply_preferred_scheme(&webview, page_theme);
         let theme_id = match theme::theme_script(page_theme) {
             Some(script) => match adblock::add_document_script(&webview, &script) {
@@ -871,6 +913,7 @@ impl Browser {
             &ipc_token,
             self.hardware_acceleration,
             self.page_theme,
+            language,
         )
         .map_err(|error| format!("Could not create the web view: {error}"))?;
 
@@ -1333,6 +1376,7 @@ impl Browser {
     pub fn sync(&mut self, target: &str) -> bool {
         self.settings_tab = SettingsTab::Sync;
         self.extension_notice = None;
+        self.import_notice = None;
         let available: Vec<BrowserKind> = sync::sources()
             .into_iter()
             .filter(|source| source.profile_count > 0)
@@ -1351,6 +1395,8 @@ impl Browser {
         for kind in kinds {
             let collected = sync::collect(kind);
             let history_added = self.history.merge(&collected.history);
+            let bookmarks_added = self.bookmarks.merge(&collected.bookmarks);
+            let searches_added = self.searches.merge(&collected.searches);
             let (imported, failed) = {
                 let raw = self.tabs.get(self.active).map(|tab| tab.webview.webview());
                 match raw {
@@ -1358,7 +1404,9 @@ impl Browser {
                     None => (0, collected.cookies.len()),
                 }
             };
-            let logins_added = self.vault.add_logins(kind.name(), &collected.logins);
+            let mut logins = collected.logins;
+            self.enrich_login_page_names(&mut logins, &collected.history);
+            let logins_added = self.vault.add_logins(kind.name(), &logins);
             let personal_added = self.vault.add_personal(kind.name(), &collected.personal);
             if logins_added > 0 || personal_added > 0 {
                 added_any = true;
@@ -1366,6 +1414,8 @@ impl Browser {
             reports.push(SyncReport {
                 kind,
                 history_added,
+                bookmarks_added,
+                searches_added,
                 cookies_imported: imported,
                 cookies_skipped: collected.cookies_skipped + failed,
                 logins_added,
@@ -1529,17 +1579,171 @@ impl Browser {
         };
         match extensions::install_from_store(&raw, store, id) {
             Ok(info) => {
-                self.extension_notice = Some((false, self.language.extension_installed(&info.name)));
+                let message = self.language.extension_installed(&info.name);
+                self.show_store_toast(&message, false);
+                self.extension_notice = Some((false, message));
                 self.refresh_extensions();
                 self.reload_internal(&[TabKind::Settings]);
                 true
             }
             Err(error) => {
-                self.extension_notice = Some((true, self.language.extension_install_error(&error)));
+                let message = self.language.extension_install_error(&error);
+                self.show_store_toast(&message, true);
+                self.extension_notice = Some((true, message));
                 self.reload_internal(&[TabKind::Settings]);
                 false
             }
         }
+    }
+
+    /// Install the extension whose store page is open in the active tab. The
+    /// id comes from the page, so it is checked against the tab URL first.
+    pub fn store_install_from_page(&mut self, id: &str) -> bool {
+        let Some(candidate) = self.store_candidate() else {
+            return false;
+        };
+        if !candidate.id.eq_ignore_ascii_case(id.trim()) {
+            return false;
+        }
+        self.install_store_extension(candidate.store, &candidate.id)
+    }
+
+    /// Show a toast inside the active web page (store pages only).
+    fn show_store_toast(&self, message: &str, is_error: bool) {
+        if let Some(tab) = self.active_tab() {
+            if tab.kind == TabKind::Web {
+                let script = extensions::store_toast_script(message, is_error);
+                let _ = tab.webview.evaluate_script(&script);
+            }
+        }
+    }
+
+    /// Fill empty login page names from the browser history (exact URL first,
+    /// then any page on the same host).
+    fn enrich_login_page_names(&self, logins: &mut [NewLogin], extra_history: &[HistoryEntry]) {
+        if logins.iter().all(|login| !login.page_name.trim().is_empty()) {
+            return;
+        }
+        let mut titles: Vec<(&str, &str)> = Vec::new();
+        for entry in extra_history.iter().chain(self.history.entries().iter()) {
+            let title = entry.title.trim();
+            if !title.is_empty() {
+                titles.push((entry.url.as_str(), title));
+            }
+        }
+        for login in logins.iter_mut() {
+            if !login.page_name.trim().is_empty() {
+                continue;
+            }
+            if let Some((_, title)) = titles.iter().find(|(url, _)| *url == login.url) {
+                login.page_name = (*title).to_string();
+                continue;
+            }
+            let Some(host) = host_of_url(&login.url) else {
+                continue;
+            };
+            if let Some((_, title)) = titles
+                .iter()
+                .find(|(url, _)| host_of_url(url).as_deref() == Some(host.as_str()))
+            {
+                login.page_name = (*title).to_string();
+            }
+        }
+    }
+
+    // ── Password CSV and session JSON import ─────────────────────────────────
+    fn read_import_file(&mut self, path: &Path, error_key: fn(Language, &str) -> String) -> Option<String> {
+        const MAX_IMPORT_BYTES: u64 = 20 * 1024 * 1024;
+        let too_large = self.language.import_file_too_large().to_string();
+        let result = std::fs::metadata(path)
+            .map_err(|error| error.to_string())
+            .and_then(|meta| {
+                if meta.len() > MAX_IMPORT_BYTES {
+                    Err(too_large)
+                } else {
+                    std::fs::read(path).map_err(|error| error.to_string())
+                }
+            });
+        match result {
+            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(error) => {
+                let message = error_key(self.language, &error);
+                self.import_notice = Some((true, message));
+                self.reload_internal(&[TabKind::Settings]);
+                None
+            }
+        }
+    }
+
+    pub fn import_passwords_csv(&mut self, parent: Option<isize>) {
+        self.settings_tab = SettingsTab::Sync;
+        self.extension_notice = None;
+        let Some(file) = dialogs::pick_file(
+            parent,
+            self.language.sync_csv_dialog_title(),
+            self.language.sync_csv_filter(),
+            "*.csv",
+        ) else {
+            return;
+        };
+        let Some(text) = self.read_import_file(&file, Language::csv_import_error) else {
+            return;
+        };
+        let parsed = sync::parse_password_csv(&text);
+        let added = self.vault.add_logins("CSV", &parsed.logins);
+        if added > 0 {
+            self.vault.save();
+        }
+        let skipped = parsed.rows.saturating_sub(added);
+        let message = self.language.csv_import_result(added, skipped);
+        self.import_notice = Some((false, message));
+        self.reload_internal(&[TabKind::Settings]);
+    }
+
+    pub fn import_sessions_json(&mut self, parent: Option<isize>) {
+        self.settings_tab = SettingsTab::Sync;
+        self.extension_notice = None;
+        let Some(file) = dialogs::pick_file(
+            parent,
+            self.language.sync_json_dialog_title(),
+            self.language.sync_json_filter(),
+            "*.json",
+        ) else {
+            return;
+        };
+        let Some(text) = self.read_import_file(&file, Language::sessions_import_error) else {
+            return;
+        };
+        let parsed = match sync::parse_cookie_json(&text) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                let localized = match error.as_str() {
+                    "The file is not valid JSON." => self.language.sessions_invalid_json().to_string(),
+                    "The file does not contain a cookie list." => {
+                        self.language.sessions_no_cookie_list().to_string()
+                    }
+                    other => other.to_string(),
+                };
+                let message = self.language.sessions_import_error(&localized);
+                self.import_notice = Some((true, message));
+                self.reload_internal(&[TabKind::Settings]);
+                return;
+            }
+        };
+        let (imported, _failed) = {
+            let raw = self.tabs.get(self.active).map(|tab| tab.webview.webview());
+            match raw {
+                Some(raw) => sync::inject_cookies(&raw, &parsed.cookies),
+                None => (0, parsed.cookies.len()),
+            }
+        };
+        if imported > 0 {
+            self.refresh_google_account();
+        }
+        let skipped = parsed.total.saturating_sub(imported);
+        let message = self.language.sessions_import_result(imported, skipped);
+        self.import_notice = Some((false, message));
+        self.reload_internal(&[TabKind::Settings]);
     }
 
     /// Pin or unpin an extension from the toolbar panel.
@@ -1891,4 +2095,11 @@ pub fn is_start_url(url: &str) -> bool {
         || lower.starts_with("http://nucleo.start")
         || lower.starts_with("https://nucleo.start")
         || lower.starts_with("nucleo://")
+}
+
+/// Lower-case host of a URL without a leading `www.`.
+fn host_of_url(url: &str) -> Option<String> {
+    let parsed = Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    Some(host.strip_prefix("www.").unwrap_or(&host).to_string())
 }

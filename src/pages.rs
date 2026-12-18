@@ -307,6 +307,7 @@ const BASE_CSS: &str = r#"
   .vaultMain { flex: 1 1 auto; min-width: 0; }
   .vaultTitle { font-size: 13px; font-weight: 600; color: #e8eef8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vaultSub { margin-top: 2px; font-size: 11.5px; color: #8b9ab0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vaultKind { display: inline-block; margin-right: 7px; padding: 1px 7px; border-radius: 999px; background: rgba(91, 141, 239, .16); border: 1px solid rgba(91, 141, 239, .35); color: #a9c6ff; font-size: 10.5px; font-weight: 600; letter-spacing: .02em; vertical-align: 1px; text-transform: uppercase; }
   .vaultPass { font-family: Consolas, monospace; font-size: 11.5px; color: #9fb0c8; }
   .vaultActions { display: flex; gap: 6px; flex: 0 0 auto; }
   .sectionTitle { margin: 18px 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #7f8ea6; }
@@ -829,6 +830,7 @@ pub struct SettingsData {
     pub tab: SettingsTab,
     pub sync_sources: Vec<crate::sync::SourceInfo>,
     pub sync_reports: Vec<crate::sync::SyncReport>,
+    pub import_notice: Option<(bool, String)>,
     pub extensions: Vec<crate::extensions::ExtensionInfo>,
     pub extensions_error: Option<String>,
     pub extension_message: Option<String>,
@@ -1013,9 +1015,18 @@ pub fn settings_html(data: &SettingsData) -> String {
         sync_rows.push_str("</div>");
     }
     let mut sync_notice = String::new();
+    if let Some((is_error, message)) = &data.import_notice {
+        sync_notice.push_str(&format!(
+            "<div class=\"notice{}\">{}</div>",
+            if *is_error { " error" } else { "" },
+            escape_html(message)
+        ));
+    }
     for report in &data.sync_reports {
         let browser_name = report.kind.name();
         let did_add = report.history_added > 0
+            || report.bookmarks_added > 0
+            || report.searches_added > 0
             || report.cookies_imported > 0
             || report.logins_added > 0
             || report.personal_added > 0;
@@ -1023,6 +1034,8 @@ pub fn settings_html(data: &SettingsData) -> String {
             let message = language.sync_result(
                 browser_name,
                 report.history_added,
+                report.bookmarks_added,
+                report.searches_added,
                 report.cookies_imported,
                 report.logins_added,
                 report.personal_added,
@@ -1053,6 +1066,8 @@ pub fn settings_html(data: &SettingsData) -> String {
     {sync_notice}
     <div class="toolbar">
       <button type="button" class="btn" id="syncAll"{disabled}>{sync_all}</button>
+      <button type="button" class="btn" id="importCsv">{import_csv}</button>
+      <button type="button" class="btn" id="importJson">{import_json}</button>
     </div>
     {sync_rows}
     <p class="note">{sync_note}</p>
@@ -1063,6 +1078,8 @@ pub fn settings_html(data: &SettingsData) -> String {
         sync_notice = sync_notice,
         disabled = if any_source { "" } else { " disabled" },
         sync_all = escape_html(language.sync_button_all()),
+        import_csv = escape_html(language.sync_import_csv()),
+        import_json = escape_html(language.sync_import_sessions()),
         sync_rows = sync_rows,
         sync_note = escape_html(language.sync_note()),
         cookies_note = escape_html(language.sync_cookies_note()),
@@ -1153,11 +1170,18 @@ pub fn settings_html(data: &SettingsData) -> String {
                 } else {
                     login.username.clone()
                 };
+                let host = vault_host(&login.url);
+                let title = if login.page_name.trim().is_empty() {
+                    host.clone()
+                } else {
+                    login.page_name.trim().to_string()
+                };
                 vault_rows.push_str(&format!(
                     r#"<div class="vaultRow">
           <div class="vaultMain">
-            <div class="vaultTitle" title="{url}">{host}</div>
-            <div class="vaultSub">{username} · {source}</div>
+            <div class="vaultTitle" title="{title_title} {url}"><span class="vaultKind">{kind}</span>{title}</div>
+            <div class="vaultSub" title="{url}">{url_label}: {url}</div>
+            <div class="vaultSub">{user_label}: {username} · {origin_label}: {source}</div>
           </div>
           <div class="vaultActions">
             <span class="vaultPass" data-pass="{password}">••••••••</span>
@@ -1165,8 +1189,13 @@ pub fn settings_html(data: &SettingsData) -> String {
             <button type="button" class="btn small danger" data-vault-del-login="{id}">{delete}</button>
           </div>
         </div>"#,
+                    title_title = escape_html(&title),
                     url = escape_html(&login.url),
-                    host = escape_html(&vault_host(&login.url)),
+                    kind = escape_html(language.vault_type_password()),
+                    title = escape_html(&title),
+                    url_label = escape_html(language.vault_url_label()),
+                    user_label = escape_html(language.vault_user_label()),
+                    origin_label = escape_html(language.vault_origin_label()),
                     username = escape_html(&username),
                     source = escape_html(&login.source),
                     password = escape_html(&login.password),
@@ -1180,18 +1209,25 @@ pub fn settings_html(data: &SettingsData) -> String {
         if !vault.personal.is_empty() {
             vault_rows.push_str(&format!("<div class=\"sectionTitle\">{}</div><div class=\"card\">", escape_html(language.vault_personal())));
             for entry in &vault.personal {
+                let kind = language.vault_kind(&entry.label, &entry.value);
                 vault_rows.push_str(&format!(
                     r#"<div class="vaultRow">
           <div class="vaultMain">
-            <div class="vaultTitle">{label}</div>
+            <div class="vaultTitle"><span class="vaultKind">{kind}</span>{label}</div>
             <div class="vaultSub" title="{value}">{value}</div>
+            <div class="vaultSub">{url_label}: {no_url} · {origin_label}: {source}</div>
           </div>
           <div class="vaultActions">
             <button type="button" class="btn small danger" data-vault-del-personal="{id}">{delete}</button>
           </div>
         </div>"#,
+                    kind = escape_html(&kind),
                     label = escape_html(&entry.label),
                     value = escape_html(&entry.value),
+                    url_label = escape_html(language.vault_url_label()),
+                    no_url = escape_html(language.vault_no_url()),
+                    origin_label = escape_html(language.vault_origin_label()),
+                    source = escape_html(&entry.source),
                     delete = escape_html(language.vault_delete()),
                     id = entry.id,
                 ));
@@ -1304,6 +1340,14 @@ pub fn settings_html(data: &SettingsData) -> String {
   const syncAll = document.getElementById('syncAll');
   if (syncAll) syncAll.addEventListener('click', () => {
     try { window.__nucleoIpc('sync:all'); } catch (_) {}
+  });
+  const importCsv = document.getElementById('importCsv');
+  if (importCsv) importCsv.addEventListener('click', () => {
+    try { window.__nucleoIpc('import-passwords-csv'); } catch (_) {}
+  });
+  const importJson = document.getElementById('importJson');
+  if (importJson) importJson.addEventListener('click', () => {
+    try { window.__nucleoIpc('import-sessions-json'); } catch (_) {}
   });
   document.querySelectorAll('[data-sync]').forEach((button) => {
     button.addEventListener('click', () => {
@@ -1452,6 +1496,7 @@ mod tests {
             tab: SettingsTab::General,
             sync_sources: Vec::new(),
             sync_reports: Vec::new(),
+            import_notice: None,
             extensions: Vec::new(),
             extensions_error: None,
             extension_message: None,
@@ -1534,6 +1579,8 @@ mod tests {
         data.sync_reports = vec![crate::sync::SyncReport {
             kind: crate::sync::BrowserKind::Chrome,
             history_added: 12,
+            bookmarks_added: 6,
+            searches_added: 2,
             cookies_imported: 4,
             cookies_skipped: 1,
             logins_added: 3,
@@ -1542,9 +1589,16 @@ mod tests {
             errors: Vec::new(),
         }];
         let html = settings_html(&data);
-        assert!(html.contains("Sincronizado Google Chrome: +12 historial, 4 cookies, +3 contraseñas, +5 datos personales. Omitidos: 1 cookies, 2 contraseñas (protegidos o ilegibles)."));
+        assert!(html.contains("Sincronizado Google Chrome: +12 historial, +6 marcadores, +2 búsquedas, 4 cookies, +3 contraseñas, +5 datos personales. Omitidos: 1 cookies, 2 contraseñas (protegidos o ilegibles)."));
         assert!(html.contains("data-sync=\"chrome\""));
         assert!(html.contains("Mi extensión 1.2.3"));
+        assert!(html.contains("Importar contraseñas (.csv)"));
+        assert!(html.contains("Importar sesiones (.json)"));
+        assert!(html.contains("id=\"importCsv\""));
+        assert!(html.contains("id=\"importJson\""));
+        data.import_notice = Some((false, "Contraseñas importadas desde CSV: 3 añadidas o actualizadas, 1 omitidas (duplicadas o no válidas).".to_string()));
+        let html = settings_html(&data);
+        assert!(html.contains("Contraseñas importadas desde CSV: 3 añadidas o actualizadas"));
     }
 
     #[test]

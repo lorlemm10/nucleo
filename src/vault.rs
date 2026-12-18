@@ -15,6 +15,9 @@ pub struct NewLogin {
     pub url: String,
     pub username: String,
     pub password: String,
+    /// Name of the page or app the login belongs to (CSV `name` column or the
+    /// page title found in the browser history).
+    pub page_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +33,7 @@ pub struct SavedLogin {
     pub url: String,
     pub username: String,
     pub password: String,
+    pub page_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +101,7 @@ impl Vault {
                     url: parts[3].clone(),
                     username: parts[4].clone(),
                     password: parts[5].clone(),
+                    page_name: parts.get(6).cloned().unwrap_or_default(),
                 }),
                 "P" => vault.personal.push(PersonalEntry {
                     id,
@@ -123,12 +128,13 @@ impl Vault {
         let mut text = String::new();
         for login in &self.logins {
             text.push_str(&format!(
-                "L\t{}\t{}\t{}\t{}\t{}\n",
+                "L\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 login.id,
                 config::escape_field(&login.source),
                 config::escape_field(&login.url),
                 config::escape_field(&login.username),
                 config::escape_field(&login.password),
+                config::escape_field(&login.page_name),
             ));
         }
         for entry in &self.personal {
@@ -167,15 +173,29 @@ impl Vault {
                 continue;
             }
             let key = login_key(url, &item.username);
+            let page_name = item.page_name.trim();
             if let Some(existing) = self
                 .logins
                 .iter_mut()
                 .find(|login| login_key(&login.url, &login.username) == key)
             {
-                if existing.password != password || existing.source != source || existing.url != url {
+                let mut changed = false;
+                if existing.password != password {
                     existing.password = password.to_string();
+                    // The newest source wins when the password itself changes;
+                    // an identical login from another source is just a duplicate.
                     existing.source = source.to_string();
+                    changed = true;
+                }
+                if existing.url != url {
                     existing.url = url.to_string();
+                    changed = true;
+                }
+                if existing.page_name.trim().is_empty() && !page_name.is_empty() {
+                    existing.page_name = page_name.to_string();
+                    changed = true;
+                }
+                if changed {
                     added += 1;
                 }
                 continue;
@@ -191,6 +211,7 @@ impl Vault {
                 url: url.to_string(),
                 username: item.username.clone(),
                 password: password.to_string(),
+                page_name: page_name.to_string(),
             });
             added += 1;
         }
@@ -500,9 +521,9 @@ mod tests {
     fn deduplicates_and_matches_hosts() {
         let mut vault = Vault::default();
         let items = vec![
-            NewLogin { url: "https://accounts.google.com/v3/signin".into(), username: "a@example.com".into(), password: "secret".into() },
-            NewLogin { url: "https://accounts.google.com/v3/signin".into(), username: "a@example.com".into(), password: "secret".into() },
-            NewLogin { url: "https://github.com/login".into(), username: "octo".into(), password: "".into() },
+            NewLogin { url: "https://accounts.google.com/v3/signin".into(), username: "a@example.com".into(), password: "secret".into(), page_name: "Google".into() },
+            NewLogin { url: "https://accounts.google.com/v3/signin".into(), username: "a@example.com".into(), password: "secret".into(), page_name: "Google".into() },
+            NewLogin { url: "https://github.com/login".into(), username: "octo".into(), password: "".into(), page_name: "GitHub".into() },
         ];
         assert_eq!(vault.add_logins("Google Chrome", &items), 1);
         assert_eq!(vault.add_personal("Firefox", &[NewPersonal { label: "email".into(), value: "a@example.com".into() }]), 1);
@@ -519,11 +540,21 @@ mod tests {
         assert_eq!(
             vault.add_logins(
                 "Google Chrome",
-                &[NewLogin { url: "https://accounts.google.com/v3/signin".into(), username: "a@example.com".into(), password: "new-secret".into() }]
+                &[NewLogin { url: "https://accounts.google.com/v3/signin".into(), username: "a@example.com".into(), password: "new-secret".into(), page_name: "Google".into() }]
             ),
             1
         );
         assert_eq!(vault.logins.len(), 1);
         assert_eq!(vault.logins[0].password, "new-secret");
+        assert_eq!(vault.logins[0].page_name, "Google");
+        // The same login from another source is a duplicate, not an update.
+        assert_eq!(
+            vault.add_logins(
+                "CSV",
+                &[NewLogin { url: "https://accounts.google.com/v3/signin".into(), username: "a@example.com".into(), password: "new-secret".into(), page_name: "Google".into() }]
+            ),
+            0
+        );
+        assert_eq!(vault.logins[0].source, "Google Chrome");
     }
 }

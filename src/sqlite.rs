@@ -14,8 +14,6 @@ const SQLITE_OK: c_int = 0;
 const SQLITE_ROW: c_int = 100;
 const SQLITE_DONE: c_int = 101;
 const SQLITE_NULL: c_int = 5;
-const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
-#[cfg(test)]
 const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
 #[cfg(test)]
 const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
@@ -134,13 +132,69 @@ impl Drop for Db {
 }
 
 impl Db {
-    pub fn open(path: &Path) -> Result<Self, String> {
+    /// Open a copy of a database that another program may be locking (browsers
+    /// keep their databases open). The main file and its WAL/SHM/journal
+    /// companions are copied into a private temporary folder. The copy is
+    /// opened read-write so SQLite can recover a WAL that was not checkpointed
+    /// when the other browser was still running.
+    pub fn open_copy(path: &Path) -> Result<Self, String> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let unique = format!(
+            "nucleo-sync-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).map_err(|error| format!("temp folder: {error}"))?;
+        let target = dir.join("db.sqlite");
+        let mut copied = None;
+        for attempt in 0..4 {
+            match std::fs::copy(path, &target) {
+                Ok(_) => {
+                    copied = Some(Ok(()));
+                    break;
+                }
+                Err(error) => {
+                    copied = Some(Err(error));
+                    if attempt < 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                    }
+                }
+            }
+        }
+        if let Some(Err(error)) = copied {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("copy database: {error}"));
+        }
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut source = path.as_os_str().to_os_string();
+            source.push(suffix);
+            let source = PathBuf::from(source);
+            if source.exists() {
+                let mut name = std::ffi::OsString::from("db.sqlite");
+                name.push(suffix);
+                let _ = std::fs::copy(&source, dir.join(name));
+            }
+        }
+        let mut db = Db::open_read_write(&target)?;
+        db.temp_dir = Some(dir);
+        Ok(db)
+    }
+
+    fn open_read_write(path: &Path) -> Result<Self, String> {
         let api = api()?;
         let mut handle: *mut c_void = std::ptr::null_mut();
         let bytes = path.to_string_lossy().into_owned();
         let c_path = std::ffi::CString::new(bytes.as_bytes())
             .map_err(|_| "invalid database path".to_string())?;
-        let code = unsafe { (api.open_v2)(c_path.as_ptr(), &mut handle, SQLITE_OPEN_READONLY, std::ptr::null()) };
+        let code = unsafe {
+            (api.open_v2)(
+                c_path.as_ptr(),
+                &mut handle,
+                SQLITE_OPEN_READWRITE,
+                std::ptr::null(),
+            )
+        };
         if code != SQLITE_OK {
             let message = if handle.is_null() {
                 format!("sqlite error {code}")
@@ -152,38 +206,6 @@ impl Db {
             return Err(message);
         }
         Ok(Self { handle, api, temp_dir: None })
-    }
-
-    /// Open a copy of a database that another program may be locking (browsers
-    /// keep their databases open). The main file and its WAL/SHM companions are
-    /// copied into a private temporary folder.
-    pub fn open_copy(path: &Path) -> Result<Self, String> {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let unique = format!(
-            "nucleo-sync-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        let dir = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&dir).map_err(|error| format!("temp folder: {error}"))?;
-        let target = dir.join("db.sqlite");
-        if let Err(error) = std::fs::copy(path, &target) {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(format!("copy database: {error}"));
-        }
-        for suffix in ["-wal", "-shm"] {
-            let mut source = path.as_os_str().to_os_string();
-            source.push(suffix);
-            let source = PathBuf::from(source);
-            if source.exists() {
-                let mut name = std::ffi::OsString::from("db.sqlite");
-                name.push(suffix);
-                let _ = std::fs::copy(&source, dir.join(name));
-            }
-        }
-        let mut db = Db::open(&target)?;
-        db.temp_dir = Some(dir);
-        Ok(db)
     }
 
     pub fn query(&self, sql: &str) -> Result<Vec<Vec<Value>>, String> {

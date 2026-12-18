@@ -567,10 +567,13 @@ impl Language {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn sync_result(
         self,
         browser: &str,
         history: usize,
+        bookmarks: usize,
+        searches: usize,
         cookies: usize,
         logins: usize,
         personal: usize,
@@ -580,7 +583,7 @@ impl Language {
         match self {
             Language::En => {
                 let base = format!(
-                    "Synced {browser}: +{history} history, {cookies} cookies, +{logins} passwords, +{personal} personal data."
+                    "Synced {browser}: +{history} history, +{bookmarks} bookmarks, +{searches} searches, {cookies} cookies, +{logins} passwords, +{personal} personal data."
                 );
                 if cookies_skipped == 0 && logins_skipped == 0 {
                     base
@@ -592,7 +595,7 @@ impl Language {
             }
             Language::Es => {
                 let base = format!(
-                    "Sincronizado {browser}: +{history} historial, {cookies} cookies, +{logins} contraseñas, +{personal} datos personales."
+                    "Sincronizado {browser}: +{history} historial, +{bookmarks} marcadores, +{searches} búsquedas, {cookies} cookies, +{logins} contraseñas, +{personal} datos personales."
                 );
                 if cookies_skipped == 0 && logins_skipped == 0 {
                     base
@@ -602,6 +605,112 @@ impl Language {
                     )
                 }
             }
+        }
+    }
+
+    pub fn sync_import_csv(self) -> &'static str {
+        match self {
+            Language::En => "Import passwords (.csv)",
+            Language::Es => "Importar contraseñas (.csv)",
+        }
+    }
+
+    pub fn sync_import_sessions(self) -> &'static str {
+        match self {
+            Language::En => "Import sessions (.json)",
+            Language::Es => "Importar sesiones (.json)",
+        }
+    }
+
+    pub fn sync_csv_dialog_title(self) -> &'static str {
+        match self {
+            Language::En => "Choose a passwords CSV file",
+            Language::Es => "Elige un archivo CSV de contraseñas",
+        }
+    }
+
+    pub fn sync_csv_filter(self) -> &'static str {
+        match self {
+            Language::En => "CSV file",
+            Language::Es => "Archivo CSV",
+        }
+    }
+
+    pub fn sync_json_dialog_title(self) -> &'static str {
+        match self {
+            Language::En => "Choose a cookies JSON file",
+            Language::Es => "Elige un archivo JSON de cookies",
+        }
+    }
+
+    pub fn sync_json_filter(self) -> &'static str {
+        match self {
+            Language::En => "JSON file",
+            Language::Es => "Archivo JSON",
+        }
+    }
+
+    pub fn csv_import_result(self, added: usize, skipped: usize) -> String {
+        match self {
+            Language::En => format!(
+                "Passwords imported from CSV: {added} added or updated, {skipped} skipped (duplicates or invalid)."
+            ),
+            Language::Es => format!(
+                "Contraseñas importadas desde CSV: {added} añadidas o actualizadas, {skipped} omitidas (duplicadas o no válidas)."
+            ),
+        }
+    }
+
+    pub fn csv_import_error(self, error: &str) -> String {
+        match self {
+            Language::En => format!("Could not import the CSV: {error}"),
+            Language::Es => format!("No se pudo importar el CSV: {error}"),
+        }
+    }
+
+    pub fn sessions_import_result(self, imported: usize, skipped: usize) -> String {
+        match self {
+            Language::En => format!(
+                "Sessions imported: {imported} cookies added, {skipped} skipped."
+            ),
+            Language::Es => format!(
+                "Sesiones importadas: {imported} cookies añadidas, {skipped} omitidas."
+            ),
+        }
+    }
+
+    pub fn sessions_import_error(self, error: &str) -> String {
+        match self {
+            Language::En => format!("Could not import the sessions: {error}"),
+            Language::Es => format!("No se pudieron importar las sesiones: {error}"),
+        }
+    }
+
+    pub fn import_file_error(self, error: &str) -> String {
+        match self {
+            Language::En => format!("Could not read the file: {error}"),
+            Language::Es => format!("No se pudo leer el archivo: {error}"),
+        }
+    }
+
+    pub fn import_file_too_large(self) -> &'static str {
+        match self {
+            Language::En => "file too large (maximum 20 MB)",
+            Language::Es => "archivo demasiado grande (máximo 20 MB)",
+        }
+    }
+
+    pub fn sessions_invalid_json(self) -> &'static str {
+        match self {
+            Language::En => "The file is not valid JSON.",
+            Language::Es => "El archivo no es un JSON válido.",
+        }
+    }
+
+    pub fn sessions_no_cookie_list(self) -> &'static str {
+        match self {
+            Language::En => "The file does not contain a cookie list.",
+            Language::Es => "El archivo no contiene una lista de cookies.",
         }
     }
 
@@ -891,8 +1000,148 @@ impl Language {
 
     pub fn vault_empty(self) -> &'static str {
         match self {
-            Language::En => "No imported passwords or personal data yet. Use Sync data to import them.",
-            Language::Es => "Aún no hay contraseñas ni datos personales importados. Usa Sincronizar datos para importarlos.",
+            Language::En => "No imported passwords or personal data yet. Use Sync data to import them from browsers or CSV/JSON files.",
+            Language::Es => "Aún no hay contraseñas ni datos personales importados. Usa Sincronizar datos para importarlos de navegadores o archivos CSV/JSON.",
+        }
+    }
+
+    pub fn vault_type_password(self) -> &'static str {
+        match self {
+            Language::En => "Password",
+            Language::Es => "Contraseña",
+        }
+    }
+
+    pub fn vault_type_email(self) -> &'static str {
+        match self {
+            Language::En => "Email",
+            Language::Es => "Correo",
+        }
+    }
+
+    pub fn vault_type_phone(self) -> &'static str {
+        match self {
+            Language::En => "Phone",
+            Language::Es => "Teléfono",
+        }
+    }
+
+    pub fn vault_type_name(self) -> &'static str {
+        match self {
+            Language::En => "Name",
+            Language::Es => "Nombre",
+        }
+    }
+
+    pub fn vault_type_address(self) -> &'static str {
+        match self {
+            Language::En => "Address",
+            Language::Es => "Dirección",
+        }
+    }
+
+    pub fn vault_type_zip(self) -> &'static str {
+        match self {
+            Language::En => "ZIP code",
+            Language::Es => "Código postal",
+        }
+    }
+
+    pub fn vault_type_city(self) -> &'static str {
+        match self {
+            Language::En => "City",
+            Language::Es => "Ciudad",
+        }
+    }
+
+    pub fn vault_type_country(self) -> &'static str {
+        match self {
+            Language::En => "Country",
+            Language::Es => "País",
+        }
+    }
+
+    pub fn vault_type_state(self) -> &'static str {
+        match self {
+            Language::En => "State / Province",
+            Language::Es => "Provincia / Estado",
+        }
+    }
+
+    /// Human label for a personal-data entry: "Email", "Phone", "Address"…
+    pub fn vault_kind(self, label: &str, value: &str) -> String {
+        let lower = label.trim().to_lowercase();
+        let value = value.trim();
+        let is_email = value.contains('@') && value.contains('.') && !value.contains(' ');
+        let is_phone = !is_email
+            && value.len() >= 7
+            && value
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || matches!(ch, '+' | '-' | ' ' | '(' | ')' | '.'));
+        if is_email || lower.contains("email") || lower.contains("correo") || lower == "identifier" {
+            return self.vault_type_email().to_string();
+        }
+        if is_phone
+            || lower.contains("phone")
+            || lower.contains("tel")
+            || lower.contains("mobile")
+            || lower.contains("celular")
+        {
+            return self.vault_type_phone().to_string();
+        }
+        if lower.contains("zip") || lower.contains("postal") || lower == "cp" || lower.contains("código postal") {
+            return self.vault_type_zip().to_string();
+        }
+        if lower.contains("city") || lower.contains("ciudad") || lower.contains("town") || lower.contains("localidad") {
+            return self.vault_type_city().to_string();
+        }
+        if lower.contains("country") || lower.contains("país") || lower.contains("pais") {
+            return self.vault_type_country().to_string();
+        }
+        if lower.contains("state") || lower.contains("province") || lower.contains("region") || lower.contains("provincia") || lower.contains("estado") {
+            return self.vault_type_state().to_string();
+        }
+        if lower.contains("addr") || lower.contains("street") || lower.contains("direcci") || lower.contains("calle") {
+            return self.vault_type_address().to_string();
+        }
+        if lower.contains("name") || lower.contains("nombre") || lower.contains("given") || lower.contains("family") || lower.contains("apellido") {
+            return self.vault_type_name().to_string();
+        }
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            self.vault_type_address().to_string()
+        } else if matches!(trimmed, "data" | "datos") {
+            self.vault_type_address().to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    pub fn vault_url_label(self) -> &'static str {
+        match self {
+            Language::En => "URL",
+            Language::Es => "URL",
+        }
+    }
+
+    pub fn vault_user_label(self) -> &'static str {
+        match self {
+            Language::En => "User",
+            Language::Es => "Usuario",
+        }
+    }
+
+    pub fn vault_origin_label(self) -> &'static str {
+        match self {
+            Language::En => "Source",
+            Language::Es => "Origen",
+        }
+    }
+
+    pub fn vault_no_url(self) -> &'static str {
+        match self {
+            Language::En => "No URL (autofill value)",
+            Language::Es => "Sin URL (dato de autocompletado)",
         }
     }
 
@@ -1038,6 +1287,13 @@ impl Language {
         }
     }
 
+    pub fn extensions_install(self) -> &'static str {
+        match self {
+            Language::En => "Install",
+            Language::Es => "Instalar",
+        }
+    }
+
     pub fn extensions_store_desc(self) -> &'static str {
         match self {
             Language::En => "This page is in a supported store. Press Install to download and add the extension directly, with no folder or .crx file.",
@@ -1049,6 +1305,34 @@ impl Language {
         match self {
             Language::En => "No extensions installed. Open a Chrome Web Store or Edge Add-ons page to install one.",
             Language::Es => "No hay extensiones instaladas. Abre una página de Chrome Web Store o Edge Add-ons para instalar una.",
+        }
+    }
+
+    pub fn extensions_manage(self) -> &'static str {
+        match self {
+            Language::En => "Manage extensions",
+            Language::Es => "Administrar extensiones",
+        }
+    }
+
+    pub fn extensions_more(self, count: usize) -> String {
+        match self {
+            Language::En => format!("+{count} more in Settings"),
+            Language::Es => format!("+{count} más en Configuración"),
+        }
+    }
+
+    pub fn extensions_close_menu(self) -> &'static str {
+        match self {
+            Language::En => "Close extensions menu",
+            Language::Es => "Cerrar menú de extensiones",
+        }
+    }
+
+    pub fn store_installing(self) -> &'static str {
+        match self {
+            Language::En => "Installing extension in Núcleo…",
+            Language::Es => "Instalando extensión en Núcleo…",
         }
     }
 }

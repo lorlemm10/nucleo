@@ -12,9 +12,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use windows::core::{HSTRING, Interface};
 
 use crate::base64;
+use crate::bookmarks::BookmarkEntry;
 use crate::crypt;
 use crate::history::{HistoryEntry, is_web_url, now_unix};
-use crate::json;
+use crate::json::{self, Json};
+use crate::searches::SearchEntry;
 use crate::sqlite::{Db, Value};
 use crate::vault::{NewLogin, NewPersonal};
 
@@ -94,6 +96,8 @@ pub struct CookieImport {
 #[derive(Clone, Debug, Default)]
 pub struct Collected {
     pub history: Vec<HistoryEntry>,
+    pub bookmarks: Vec<BookmarkEntry>,
+    pub searches: Vec<SearchEntry>,
     pub cookies: Vec<ImportedCookie>,
     pub cookies_skipped: usize,
     pub logins: Vec<NewLogin>,
@@ -107,6 +111,8 @@ pub struct Collected {
 pub struct SyncReport {
     pub kind: BrowserKind,
     pub history_added: usize,
+    pub bookmarks_added: usize,
+    pub searches_added: usize,
     pub cookies_imported: usize,
     pub cookies_skipped: usize,
     pub logins_added: usize,
@@ -144,6 +150,9 @@ pub fn chromium_profiles(user_data: &Path) -> Vec<PathBuf> {
         .filter(|path| {
             path.is_dir()
                 && (path.join("History").is_file()
+                    || path.join("Bookmarks").is_file()
+                    || path.join("Login Data").is_file()
+                    || path.join("Web Data").is_file()
                     || path.join("Network").join("Cookies").is_file()
                     || path.join("Cookies").is_file())
         })
@@ -209,8 +218,12 @@ pub fn collect(kind: BrowserKind) -> Collected {
             for profile in profile_paths {
                 let places = profile.join("places.sqlite");
                 if places.is_file() {
-                    match firefox_history(&places) {
-                        Ok(entries) => collected.history.extend(entries),
+                    match firefox_places_data(&places) {
+                        Ok((entries, bookmarks, searches)) => {
+                            collected.history.extend(entries);
+                            collected.bookmarks.extend(bookmarks);
+                            collected.searches.extend(searches);
+                        }
                         Err(error) => collected.errors.push(format!("places.sqlite: {error}")),
                     }
                 }
@@ -245,11 +258,25 @@ pub fn collect(kind: BrowserKind) -> Collected {
         }
         _other => {
             for profile in profile_paths {
+                let bookmarks = profile.join("Bookmarks");
+                if bookmarks.is_file() {
+                    match chromium_bookmarks(&bookmarks) {
+                        Ok(entries) => collected.bookmarks.extend(entries),
+                        Err(error) => collected.errors.push(format!("Bookmarks: {error}")),
+                    }
+                }
                 let history = profile.join("History");
                 if history.is_file() {
-                    match chromium_history(&history) {
-                        Ok(entries) => collected.history.extend(entries),
-                        Err(error) => collected.errors.push(format!("History: {error}")),
+                    match chromium_history_and_searches(&history) {
+                        Ok((entries, searches)) => {
+                            collected.history.extend(entries);
+                            collected.searches.extend(searches);
+                        }
+                        Err(error) => {
+                            collected
+                                .errors
+                                .push(format!("History: {}", locked_hint(&error)))
+                        }
                     }
                 }
                 let cookies = profile.join("Network").join("Cookies");
@@ -307,22 +334,198 @@ fn chromium_time(micros: i64) -> u64 {
     if seconds > 0 { seconds as u64 } else { 0 }
 }
 
-pub fn chromium_history(path: &Path) -> Result<Vec<HistoryEntry>, String> {
+/// Read history, bookmarks and previous searches from a Chromium `History`
+/// database (copied to a temporary folder first).
+pub fn chromium_history_and_searches(
+    path: &Path,
+) -> Result<(Vec<HistoryEntry>, Vec<SearchEntry>), String> {
     let db = Db::open_copy(path)?;
     let rows = db.query(
         "SELECT url, title, last_visit_time FROM urls ORDER BY last_visit_time DESC LIMIT 3000",
     )?;
-    Ok(history_rows(rows, chromium_time))
+    let history = history_rows(rows, chromium_time);
+    let mut searches = Vec::new();
+    let mut seen = HashSet::new();
+    if let Ok(rows) = db.query(
+        "SELECT kst.term, u.url, u.title, u.last_visit_time FROM keyword_search_terms kst JOIN urls u ON u.id = kst.url_id ORDER BY u.last_visit_time DESC LIMIT 1000",
+    ) {
+        for row in rows {
+            if row.len() < 4 {
+                continue;
+            }
+            let term = row[0].as_str().unwrap_or_default().trim().to_string();
+            let url = row[1].as_str().unwrap_or_default().trim().to_string();
+            let title = row[2].as_str().unwrap_or_default().trim().to_string();
+            if term.is_empty() || !is_web_url(&url) {
+                continue;
+            }
+            let key = term.to_lowercase();
+            if !seen.insert(key) {
+                continue;
+            }
+            searches.push(SearchEntry {
+                term,
+                url,
+                title,
+                last_used: chromium_time(row[3].as_i64().unwrap_or(0)),
+            });
+        }
+    }
+    Ok((history, searches))
 }
 
+#[cfg(test)]
+pub fn chromium_history(path: &Path) -> Result<Vec<HistoryEntry>, String> {
+    Ok(chromium_history_and_searches(path)?.0)
+}
+
+#[cfg(test)]
 pub fn firefox_history(path: &Path) -> Result<Vec<HistoryEntry>, String> {
+    Ok(firefox_places_data(path)?.0)
+}
+
+/// Read history, bookmarks and previous searches from a Firefox
+/// `places.sqlite` database.
+pub fn firefox_places_data(
+    path: &Path,
+) -> Result<(Vec<HistoryEntry>, Vec<BookmarkEntry>, Vec<SearchEntry>), String> {
     let db = Db::open_copy(path)?;
     let rows = db.query(
         "SELECT url, title, last_visit_date FROM moz_places WHERE last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT 3000",
     )?;
-    Ok(history_rows(rows, |micros| {
+    let history = history_rows(rows, |micros| {
         if micros > 0 { (micros / 1_000_000) as u64 } else { 0 }
-    }))
+    });
+    let mut bookmarks = Vec::new();
+    let mut seen = HashSet::new();
+    if let Ok(rows) = db.query(
+        "SELECT b.title, p.url, b.dateAdded FROM moz_bookmarks b JOIN moz_places p ON p.id = b.fk WHERE b.type = 1 AND p.url IS NOT NULL ORDER BY b.dateAdded DESC LIMIT 3000",
+    ) {
+        for row in rows {
+            if row.len() < 3 {
+                continue;
+            }
+            let title = row[0].as_str().unwrap_or_default().trim().to_string();
+            let url = row[1].as_str().unwrap_or_default().trim().to_string();
+            if !is_web_url(&url) || !seen.insert(url.to_lowercase()) {
+                continue;
+            }
+            let added = row[2].as_i64().unwrap_or(0);
+            bookmarks.push(BookmarkEntry {
+                url,
+                title,
+                added_at: if added > 0 { (added / 1_000_000) as u64 } else { 0 },
+            });
+        }
+    }
+    let mut searches = Vec::new();
+    let mut seen_terms = HashSet::new();
+    if let Ok(rows) = db.query(
+        "SELECT i.input, p.url, p.title, p.last_visit_date FROM moz_inputhistory i JOIN moz_places p ON p.id = i.place_id WHERE i.input != '' LIMIT 1000",
+    ) {
+        for row in rows {
+            if row.len() < 4 {
+                continue;
+            }
+            let term = row[0].as_str().unwrap_or_default().trim().to_string();
+            let url = row[1].as_str().unwrap_or_default().trim().to_string();
+            let title = row[2].as_str().unwrap_or_default().trim().to_string();
+            if term.is_empty() || !is_web_url(&url) {
+                continue;
+            }
+            if !seen_terms.insert(term.to_lowercase()) {
+                continue;
+            }
+            let visited = row[3].as_i64().unwrap_or(0);
+            searches.push(SearchEntry {
+                term,
+                url,
+                title,
+                last_used: if visited > 0 { (visited / 1_000_000) as u64 } else { 0 },
+            });
+        }
+    }
+    Ok((history, bookmarks, searches))
+}
+
+// ── Bookmark readers ─────────────────────────────────────────────────────────
+
+fn collect_bookmark_objects(value: &Json, out: &mut Vec<BookmarkEntry>, seen: &mut HashSet<String>) {
+    match value {
+        Json::Object(_) => {
+            let kind = value.get("type").and_then(Json::as_str).unwrap_or_default();
+            if kind == "url" {
+                if let Some(url) = value.get("url").and_then(Json::as_str) {
+                    let url = url.trim();
+                    if is_web_url(url) && seen.insert(url.to_lowercase()) {
+                        let title = value
+                            .get("name")
+                            .and_then(Json::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        let micros = value
+                            .get("date_added")
+                            .and_then(Json::as_i64)
+                            .unwrap_or(0);
+                        out.push(BookmarkEntry {
+                            url: url.to_string(),
+                            title,
+                            added_at: chromium_time(micros),
+                        });
+                    }
+                }
+            }
+            if let Some(children) = value.get("children").and_then(Json::as_array) {
+                for child in children {
+                    collect_bookmark_objects(child, out, seen);
+                }
+            }
+            // Some exports wrap the folders in an object of named roots.
+            if let Some(entries) = value.as_object() {
+                for (key, child) in entries {
+                    if key == "children" || key == "meta_info" || key == "sync_transaction_version" {
+                        continue;
+                    }
+                    if matches!(child, Json::Object(_) | Json::Array(_)) {
+                        collect_bookmark_objects(child, out, seen);
+                    }
+                }
+            }
+        }
+        Json::Array(items) => {
+            for item in items {
+                collect_bookmark_objects(item, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Parse a Chromium `Bookmarks` JSON file.
+pub fn chromium_bookmarks_text(text: &str) -> Vec<BookmarkEntry> {
+    let Some(root) = json::parse(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(roots) = root.get("roots") {
+        collect_bookmark_objects(roots, &mut out, &mut seen);
+    } else {
+        collect_bookmark_objects(&root, &mut out, &mut seen);
+    }
+    out
+}
+
+pub fn chromium_bookmarks(path: &Path) -> Result<Vec<BookmarkEntry>, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    // Chromium writes this file as UTF-8; tolerate a broken byte here and
+    // there instead of dropping every bookmark.
+    let text = String::from_utf8_lossy(&bytes);
+    if json::parse(&text).is_none() {
+        return Err("the bookmarks file is not valid JSON".to_string());
+    }
+    Ok(chromium_bookmarks_text(&text))
 }
 
 fn history_rows(rows: Vec<Vec<Value>>, convert_time: fn(i64) -> u64) -> Vec<HistoryEntry> {
@@ -435,6 +638,7 @@ pub fn chromium_logins(path: &Path, local_state: Option<&Path>) -> Result<(Vec<N
                 url,
                 username,
                 password,
+                page_name: String::new(),
             }),
             _ => skipped += 1,
         }
@@ -851,6 +1055,7 @@ pub fn firefox_logins(profile: &Path) -> Result<(Vec<NewLogin>, usize), String> 
                 url: host.to_string(),
                 username,
                 password,
+                page_name: String::new(),
             }),
             _ => skipped += 1,
         }
@@ -1079,6 +1284,199 @@ pub fn inject_cookies(raw: &ICoreWebView2, cookies: &[ImportedCookie]) -> (usize
         }
     }
     (imported, failed)
+}
+
+// ── Password CSV and cookie JSON files ───────────────────────────────────────
+
+fn parse_csv_records(text: &str) -> Vec<Vec<String>> {
+    let mut records = Vec::new();
+    let mut record: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
+    let flush = |record: &mut Vec<String>, field: &mut String, records: &mut Vec<Vec<String>>| {
+        record.push(std::mem::take(field));
+        if !(record.len() == 1 && record[0].trim().is_empty()) {
+            records.push(std::mem::take(record));
+        } else {
+            record.clear();
+        }
+    };
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else {
+            match ch {
+                '"' if field.is_empty() => in_quotes = true,
+                ',' => record.push(std::mem::take(&mut field)),
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    flush(&mut record, &mut field, &mut records);
+                }
+                '\n' => flush(&mut record, &mut field, &mut records),
+                other => field.push(other),
+            }
+        }
+    }
+    if !field.is_empty() || !record.is_empty() {
+        flush(&mut record, &mut field, &mut records);
+    }
+    records
+}
+
+/// Passwords parsed from a Chromium password CSV (`name,url,username,password,note`).
+#[derive(Clone, Debug, Default)]
+pub struct PasswordCsv {
+    /// Data rows in the file (header excluded).
+    pub rows: usize,
+    pub logins: Vec<NewLogin>,
+}
+
+pub fn parse_password_csv(text: &str) -> PasswordCsv {
+    let records = parse_csv_records(text);
+    let mut columns: Option<std::collections::HashMap<String, usize>> = None;
+    let mut iter = records.into_iter().peekable();
+    if let Some(first) = iter.peek() {
+        let lower: Vec<String> = first
+            .iter()
+            .map(|field| field.trim().to_ascii_lowercase())
+            .collect();
+        if lower.iter().any(|field| field == "url") && lower.iter().any(|field| field == "password") {
+            let mut map = std::collections::HashMap::new();
+            for (index, name) in lower.iter().enumerate() {
+                map.insert(name.clone(), index);
+            }
+            columns = Some(map);
+            iter.next();
+        }
+    }
+    let mut parsed = PasswordCsv::default();
+    for record in iter {
+        if record.iter().all(|field| field.trim().is_empty()) {
+            continue;
+        }
+        let get = |name: &str, default_index: usize| -> String {
+            match &columns {
+                Some(map) => map
+                    .get(name)
+                    .and_then(|index| record.get(*index))
+                    .cloned()
+                    .unwrap_or_default(),
+                None => record.get(default_index).cloned().unwrap_or_default(),
+            }
+        };
+        let name = get("name", 0).trim().to_string();
+        let url = get("url", 1).trim().to_string();
+        let username = get("username", 2).trim().to_string();
+        let password = get("password", 3);
+        if url.is_empty() && password.is_empty() && name.is_empty() {
+            continue;
+        }
+        parsed.rows += 1;
+        if password.is_empty() || !is_web_url(&url) {
+            continue;
+        }
+        parsed.logins.push(NewLogin {
+            url,
+            username,
+            password,
+            page_name: name,
+        });
+    }
+    parsed
+}
+
+/// Cookies parsed from a JSON export such as Cookie-Editor.
+#[derive(Clone, Debug, Default)]
+pub struct CookieJson {
+    pub total: usize,
+    pub cookies: Vec<ImportedCookie>,
+}
+
+pub fn parse_cookie_json(text: &str) -> Result<CookieJson, String> {
+    let root = json::parse(text).ok_or_else(|| "The file is not valid JSON.".to_string())?;
+    let items: &[Json] = if let Some(items) = root.as_array() {
+        items
+    } else if let Some(items) = root.get("cookies").and_then(Json::as_array) {
+        items
+    } else {
+        return Err("The file does not contain a cookie list.".to_string());
+    };
+    let mut parsed = CookieJson::default();
+    for item in items {
+        if item.as_object().is_none() {
+            continue;
+        }
+        let name = item.get("name").and_then(Json::as_str).unwrap_or_default().trim().to_string();
+        let value = item
+            .get("value")
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let host = item
+            .get("domain")
+            .and_then(Json::as_str)
+            .or_else(|| item.get("host").and_then(Json::as_str))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if name.is_empty() || host.is_empty() {
+            continue;
+        }
+        parsed.total += 1;
+        let path = item.get("path").and_then(Json::as_str).unwrap_or("/").trim();
+        let path = if path.is_empty() { "/".to_string() } else { path.to_string() };
+        let secure = item.get("secure").and_then(Json::as_bool).unwrap_or(false);
+        let http_only = item
+            .get("httpOnly")
+            .or_else(|| item.get("http_only"))
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        let session = item.get("session").and_then(Json::as_bool).unwrap_or(false);
+        let expires = if session {
+            0
+        } else {
+            item.get("expirationDate")
+                .and_then(Json::as_f64)
+                .filter(|value| *value > 0.0)
+                .map(|value| value as i64)
+                .unwrap_or(0)
+        };
+        let same_site = match item
+            .get("sameSite")
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "no_restriction" | "none" => 0,
+            "lax" => 1,
+            "strict" => 2,
+            _ => -1,
+        };
+        parsed.cookies.push(ImportedCookie {
+            host,
+            name,
+            value,
+            path,
+            expires,
+            secure,
+            http_only,
+            same_site,
+        });
+    }
+    Ok(parsed)
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -1322,5 +1720,76 @@ mod tests {
         );
         let encoded = base64::encode(&field);
         assert_eq!(decrypt_login_field(&encoded, &master).unwrap(), "hunter2");
+    }
+
+    #[test]
+    fn reads_chromium_bookmarks_and_search_terms() {
+        let bookmarks = r#"{
+          "roots": {
+            "bookmark_bar": {
+              "type": "folder",
+              "children": [
+                {"type": "url", "name": "Example", "url": "https://example.com/", "date_added": "13362473600000000"},
+                {"type": "folder", "name": "More", "children": [
+                  {"type": "url", "name": "Rust", "url": "https://rust-lang.org/", "date_added": "13362473601000000"}
+                ]},
+                {"type": "url", "name": "Bad", "url": "javascript:alert(1)"}
+              ]
+            },
+            "other": {"type": "folder", "children": []}
+          }
+        }"#;
+        let entries = chromium_bookmarks_text(bookmarks);
+        assert_eq!(entries.len(), 2);
+        let example = entries.iter().find(|entry| entry.url == "https://example.com/").unwrap();
+        assert_eq!(example.title, "Example");
+        assert_eq!(example.added_at, 1_718_000_000);
+
+        let dir = temp_dir("chromium-searches");
+        let path = dir.join("History");
+        crate::sqlite::execute(
+            &path,
+            "CREATE TABLE urls (id INTEGER, url TEXT, title TEXT, last_visit_time INTEGER);
+             CREATE TABLE keyword_search_terms (keyword_id INTEGER, url_id INTEGER, term TEXT, normalized_term TEXT);
+             INSERT INTO urls VALUES (1, 'https://www.google.com/search?q=rust+lang', 'rust lang - Google Search', 13362473600000000);
+             INSERT INTO keyword_search_terms VALUES (1, 1, 'rust lang', 'rust lang');",
+        )
+        .unwrap();
+        let (history, searches) = chromium_history_and_searches(&path).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(searches.len(), 1);
+        assert_eq!(searches[0].term, "rust lang");
+        assert_eq!(searches[0].url, "https://www.google.com/search?q=rust+lang");
+        assert_eq!(searches[0].last_used, 1_718_000_000);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn parses_password_csv_and_cookie_json() {
+        let csv = "\u{feff}name,url,username,password,note\r\n\"Google, Inc.\",https://accounts.google.com/,a@example.com,\"p,a\"\"ss\",note\r\nGitHub,https://github.com/,octo,hunter2,\r\nBad,android://com.example/,x,y,\r\n";
+        let parsed = parse_password_csv(csv);
+        assert_eq!(parsed.rows, 3);
+        assert_eq!(parsed.logins.len(), 2);
+        assert_eq!(parsed.logins[0].page_name, "Google, Inc.");
+        assert_eq!(parsed.logins[0].password, "p,a\"ss");
+        assert_eq!(parsed.logins[1].username, "octo");
+
+        let cookies = r#"[
+          {"domain": ".example.com", "name": "sid", "value": "abc", "path": "/", "secure": true, "httpOnly": true, "session": false, "expirationDate": 1900000000.5, "sameSite": "no_restriction"},
+          {"domain": "example.com", "name": "theme", "value": "dark", "path": "/app", "secure": false, "httpOnly": false, "session": true, "sameSite": "lax"}
+        ]"#;
+        let parsed = parse_cookie_json(cookies).unwrap();
+        assert_eq!(parsed.total, 2);
+        assert_eq!(parsed.cookies.len(), 2);
+        assert_eq!(parsed.cookies[0].host, ".example.com");
+        assert!(parsed.cookies[0].secure && parsed.cookies[0].http_only);
+        assert_eq!(parsed.cookies[0].expires, 1_900_000_000);
+        assert_eq!(parsed.cookies[0].same_site, 0);
+        assert_eq!(parsed.cookies[1].expires, 0);
+        assert_eq!(parsed.cookies[1].same_site, 1);
+        assert_eq!(parsed.cookies[1].path, "/app");
+        let wrapped = r#"{"cookies":[{"domain":"example.org","name":"a","value":"b"}]}"#;
+        assert_eq!(parse_cookie_json(wrapped).unwrap().cookies.len(), 1);
+        assert!(parse_cookie_json("not json").is_err());
     }
 }
