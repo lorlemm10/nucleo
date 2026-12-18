@@ -248,6 +248,48 @@ const BASE_CSS: &str = r#"
   .switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .card + .card { margin-top: 14px; }
   .inCard { margin: 0; padding: 0 18px 14px 68px; }
+  .tabs {
+    display: flex; gap: 6px; margin: 0 0 18px; padding: 5px; flex-wrap: wrap;
+    border-radius: 13px; background: rgba(14, 19, 29, .74);
+    border: 1px solid rgba(255, 255, 255, .07); width: fit-content; max-width: 100%;
+  }
+  .tabBtn {
+    border: 0; background: transparent; color: #93a0b4; font: inherit; font-size: 13px;
+    font-weight: 600; padding: 8px 14px; border-radius: 9px; cursor: pointer;
+    transition: background .15s ease, color .15s ease, box-shadow .15s ease;
+  }
+  .tabBtn:hover { color: #f2f5fa; }
+  .tabBtn.active {
+    color: #fff; background: rgba(var(--accent-rgb), .18);
+    box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), .5);
+  }
+  .tabBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tabPanel { animation: tabIn .18s ease; }
+  @keyframes tabIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+  .notice {
+    margin: 0 0 12px; padding: 10px 14px; border-radius: 11px; font-size: 13px; line-height: 1.4;
+    border: 1px solid rgba(62, 207, 142, .25); background: rgba(62, 207, 142, .08); color: #a7f3d0;
+  }
+  .notice.error { border-color: rgba(233, 101, 59, .35); background: rgba(233, 101, 59, .09); color: #ffb4a4; }
+  .browserIcon {
+    width: 36px; height: 36px; flex: 0 0 36px; border-radius: 10px;
+    display: grid; place-items: center; font-weight: 800; font-size: 15px; color: #fff;
+  }
+  .extRow {
+    display: flex; align-items: center; gap: 12px; padding: 13px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, .05);
+  }
+  .extRow:last-child { border-bottom: 0; }
+  .extName { font-size: 13.5px; font-weight: 600; color: #e8eef8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .extId {
+    margin-top: 2px; font-size: 11.5px; color: #7d8ba1; font-family: Consolas, monospace;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .extActions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+  .empty.small { padding: 28px 20px; }
+  .toolbar .btn { flex: 0 0 auto; }
+  .row .btn { flex: 0 0 auto; }
+  .switch.smallSwitch { margin-top: 0; }
   @media (max-width: 680px) {
     .page { padding: 20px 18px 44px; }
     h1 { font-size: 28px; }
@@ -728,7 +770,68 @@ pub fn downloads_html(language: Language, downloads: &Downloads) -> String {
 
 // ── Settings page ────────────────────────────────────────────────────────────
 
-pub fn settings_html(language: Language, hardware_acceleration: bool) -> String {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Sync,
+    Extensions,
+}
+
+impl SettingsTab {
+    pub fn id(self) -> &'static str {
+        match self {
+            SettingsTab::General => "general",
+            SettingsTab::Sync => "sync",
+            SettingsTab::Extensions => "extensions",
+        }
+    }
+
+    pub fn from_id(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "general" | "ajustes" => Some(SettingsTab::General),
+            "sync" | "sincronizar" | "sincronizacion" | "sincronización" => Some(SettingsTab::Sync),
+            "extensions" | "extensiones" => Some(SettingsTab::Extensions),
+            _ => None,
+        }
+    }
+}
+
+/// Snapshot of everything the Settings page shows. Built by the browser so
+/// the page generator stays free of WebView2 calls.
+pub struct SettingsData {
+    pub language: Language,
+    pub hardware_acceleration: bool,
+    pub adblock_enabled: bool,
+    pub tab: SettingsTab,
+    pub sync_sources: Vec<crate::sync::SourceInfo>,
+    pub sync_reports: Vec<crate::sync::SyncReport>,
+    pub extensions: Vec<crate::extensions::ExtensionInfo>,
+    pub extensions_error: Option<String>,
+    pub extension_message: Option<String>,
+    pub extension_message_is_error: bool,
+}
+
+fn switch_html(id: &str, label: &str, on: bool, extra_class: &str, data: &str) -> String {
+    let mut class = String::from("switch");
+    if !extra_class.is_empty() {
+        class.push(' ');
+        class.push_str(extra_class);
+    }
+    if on {
+        class.push_str(" on");
+    }
+    format!(
+        r#"<button type="button" class="{class}" id="{id}" role="switch" aria-checked="{checked}" aria-label="{label}"{data}><span class="knob"></span></button>"#,
+        class = class,
+        id = escape_html(id),
+        checked = if on { "true" } else { "false" },
+        label = escape_html(label),
+        data = data,
+    )
+}
+
+pub fn settings_html(data: &SettingsData) -> String {
+    let language = data.language;
     let mut options = String::new();
     for option in Language::ALL {
         let active = option == language;
@@ -753,65 +856,298 @@ pub fn settings_html(language: Language, hardware_acceleration: bool) -> String 
         ));
     }
 
-    let hw_on = hardware_acceleration;
-    let body = format!(
+    let general_panel = format!(
         r#"
-  <section class="card" role="radiogroup" aria-label="{language_label}">
-    <div class="settingRow">
-      <div class="settingIcon">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.5 12h17M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+  <div class="tabPanel{hidden}" data-panel="general">
+    <section class="card" role="radiogroup" aria-label="{language_label}">
+      <div class="settingRow">
+        <div class="settingIcon">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.5 12h17M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+        </div>
+        <div class="settingText">
+          <h3 class="settingTitle">{language_label}</h3>
+          <p class="settingDesc">{language_desc}</p>
+        </div>
       </div>
-      <div class="settingText">
-        <h3 class="settingTitle">{language_label}</h3>
-        <p class="settingDesc">{language_desc}</p>
+      {options}
+    </section>
+    <p class="note">{applied}</p>
+    <section class="card">
+      <div class="settingRow">
+        <div class="settingIcon">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 19 6v5c0 4.2-2.9 7.9-7 9.4C7.9 18.9 5 15.2 5 11V6Z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg>
+        </div>
+        <div class="settingText">
+          <h3 class="settingTitle">{adblock_label}</h3>
+          <p class="settingDesc">{adblock_desc}</p>
+        </div>
+        {adblock_switch}
       </div>
-    </div>
-    {options}
-  </section>
-  <p class="note">{applied}</p>
-  <section class="card">
-    <div class="settingRow">
-      <div class="settingIcon">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>
+    </section>
+    <section class="card">
+      <div class="settingRow">
+        <div class="settingIcon">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>
+        </div>
+        <div class="settingText">
+          <h3 class="settingTitle">{hardware_label}</h3>
+          <p class="settingDesc">{hardware_desc}</p>
+        </div>
+        {hardware_switch}
       </div>
-      <div class="settingText">
-        <h3 class="settingTitle">{hardware_label}</h3>
-        <p class="settingDesc">{hardware_desc}</p>
-      </div>
-      <button type="button" class="switch {hw_class}" id="hwToggle" role="switch" aria-checked="{hw_checked}" aria-label="{hardware_label}">
-        <span class="knob"></span>
-      </button>
-    </div>
-    <p class="note inCard">{hardware_restart}</p>
-  </section>
+      <p class="note inCard">{hardware_restart}</p>
+    </section>
+  </div>
 "#,
+        hidden = if data.tab == SettingsTab::General { "" } else { " hidden" },
         language_label = escape_html(language.settings_language()),
         language_desc = escape_html(language.settings_language_desc()),
         options = options,
         applied = escape_html(language.settings_language_applied()),
+        adblock_label = escape_html(language.settings_adblock()),
+        adblock_desc = escape_html(language.settings_adblock_desc()),
+        adblock_switch = switch_html("adblockToggle", language.settings_adblock(), data.adblock_enabled, "", ""),
         hardware_label = escape_html(language.settings_hardware()),
         hardware_desc = escape_html(language.settings_hardware_desc()),
         hardware_restart = escape_html(language.settings_hardware_restart()),
-        hw_class = if hw_on { "on" } else { "" },
-        hw_checked = if hw_on { "true" } else { "false" },
+        hardware_switch = switch_html("hwToggle", language.settings_hardware(), data.hardware_acceleration, "", ""),
+    );
+
+    let mut sync_rows = String::new();
+    let any_source = data.sync_sources.iter().any(|source| source.profile_count > 0);
+    if data.sync_sources.is_empty() {
+        sync_rows.push_str(&format!(
+            "<div class=\"card empty small\"><p>{}</p></div>",
+            escape_html(language.sync_none())
+        ));
+    } else {
+        sync_rows.push_str("<div class=\"card\">");
+        for source in &data.sync_sources {
+            let (letter, color) = match source.kind {
+                crate::sync::BrowserKind::Chrome => ("C", "#4285f4"),
+                crate::sync::BrowserKind::Edge => ("E", "#0f8f8a"),
+                crate::sync::BrowserKind::Brave => ("B", "#fb542b"),
+                crate::sync::BrowserKind::Firefox => ("F", "#a855f7"),
+            };
+            let available = source.profile_count > 0;
+            let status = if available {
+                language.sync_profiles(source.profile_count)
+            } else {
+                language.sync_not_found().to_string()
+            };
+            sync_rows.push_str(&format!(
+                r#"<div class="settingRow">
+          <div class="browserIcon" style="background:{color}">{letter}</div>
+          <div class="settingText">
+            <h3 class="settingTitle">{name}</h3>
+            <p class="settingDesc">{status}</p>
+          </div>
+          <button type="button" class="btn small" data-sync="{id}"{disabled}>{sync_label}</button>
+        </div>"#,
+                color = color,
+                letter = letter,
+                name = escape_html(source.kind.name()),
+                status = escape_html(&status),
+                id = source.kind.id(),
+                disabled = if available { "" } else { " disabled" },
+                sync_label = escape_html(language.sync_button()),
+            ));
+        }
+        sync_rows.push_str("</div>");
+    }
+    let mut sync_notice = String::new();
+    for report in &data.sync_reports {
+        let browser_name = report.kind.name();
+        let (message, is_error) = match report.errors.first() {
+            Some(error) => (language.sync_failed(browser_name, error), true),
+            None => (
+                language.sync_result(
+                    browser_name,
+                    report.history_added,
+                    report.cookies_imported,
+                    report.cookies_skipped,
+                ),
+                false,
+            ),
+        };
+        sync_notice.push_str(&format!(
+            "<div class=\"notice{}\">{}</div>",
+            if is_error { " error" } else { "" },
+            escape_html(&message)
+        ));
+    }
+    let sync_panel = format!(
+        r#"
+  <div class="tabPanel{hidden}" data-panel="sync">
+    {sync_notice}
+    <div class="toolbar">
+      <button type="button" class="btn" id="syncAll"{disabled}>{sync_all}</button>
+    </div>
+    {sync_rows}
+    <p class="note">{sync_note}</p>
+    <p class="note">{cookies_note}</p>
+  </div>
+"#,
+        hidden = if data.tab == SettingsTab::Sync { "" } else { " hidden" },
+        sync_notice = sync_notice,
+        disabled = if any_source { "" } else { " disabled" },
+        sync_all = escape_html(language.sync_button_all()),
+        sync_rows = sync_rows,
+        sync_note = escape_html(language.sync_note()),
+        cookies_note = escape_html(language.sync_cookies_note()),
+    );
+
+    let mut ext_notice = String::new();
+    if let Some(error) = &data.extensions_error {
+        ext_notice = format!("<div class=\"notice error\">{}</div>", escape_html(error));
+    } else if let Some(message) = &data.extension_message {
+        ext_notice = format!(
+            "<div class=\"notice{}\">{}</div>",
+            if data.extension_message_is_error { " error" } else { "" },
+            escape_html(message)
+        );
+    }
+    let mut ext_list = String::new();
+    if data.extensions.is_empty() {
+        ext_list.push_str(&format!(
+            "<div class=\"card empty small\"><p>{}</p></div>",
+            escape_html(language.extensions_empty())
+        ));
+    } else {
+        ext_list.push_str("<div class=\"card\">");
+        for extension in &data.extensions {
+            ext_list.push_str(&format!(
+                r#"<div class="extRow">
+          <div class="rowMain">
+            <div class="extName">{name}</div>
+            <div class="extId">{id}</div>
+          </div>
+          <div class="extActions">
+            {switch}
+            <button type="button" class="btn small danger" data-ext-remove="{id}">{remove}</button>
+          </div>
+        </div>"#,
+                name = escape_html(&extension.name),
+                id = escape_html(&extension.id),
+                switch = switch_html(
+                    &format!("ext-{}", extension.id),
+                    &language.extensions_toggle_aria(&extension.name),
+                    extension.enabled,
+                    " smallSwitch extToggle",
+                    &format!(" data-ext=\"{}\"", escape_html(&extension.id)),
+                ),
+                remove = escape_html(language.extensions_remove()),
+            ));
+        }
+        ext_list.push_str("</div>");
+    }
+    let extensions_panel = format!(
+        r#"
+  <div class="tabPanel{hidden}" data-panel="extensions">
+    {ext_notice}
+    <div class="toolbar">
+      <button type="button" class="btn" id="extAddFolder">{add_folder}</button>
+      <button type="button" class="btn" id="extAddCrx">{add_crx}</button>
+    </div>
+    {ext_list}
+    <p class="note">{note}</p>
+  </div>
+"#,
+        hidden = if data.tab == SettingsTab::Extensions { "" } else { " hidden" },
+        ext_notice = ext_notice,
+        add_folder = escape_html(language.extensions_add_folder()),
+        add_crx = escape_html(language.extensions_add_crx()),
+        ext_list = ext_list,
+        note = escape_html(language.extensions_note()),
+    );
+
+    let body = format!(
+        r#"
+  <div class="tabs" role="tablist">
+    <button type="button" class="tabBtn{general_active}" data-tab="general" role="tab" aria-selected="{general_selected}">{general_label}</button>
+    <button type="button" class="tabBtn{sync_active}" data-tab="sync" role="tab" aria-selected="{sync_selected}">{sync_label}</button>
+    <button type="button" class="tabBtn{ext_active}" data-tab="extensions" role="tab" aria-selected="{ext_selected}">{ext_label}</button>
+  </div>
+  {general_panel}
+  {sync_panel}
+  {extensions_panel}
+"#,
+        general_active = if data.tab == SettingsTab::General { " active" } else { "" },
+        general_selected = if data.tab == SettingsTab::General { "true" } else { "false" },
+        general_label = escape_html(language.settings_tab_general()),
+        sync_active = if data.tab == SettingsTab::Sync { " active" } else { "" },
+        sync_selected = if data.tab == SettingsTab::Sync { "true" } else { "false" },
+        sync_label = escape_html(language.settings_tab_sync()),
+        ext_active = if data.tab == SettingsTab::Extensions { " active" } else { "" },
+        ext_selected = if data.tab == SettingsTab::Extensions { "true" } else { "false" },
+        ext_label = escape_html(language.settings_tab_extensions()),
+        general_panel = general_panel,
+        sync_panel = sync_panel,
+        extensions_panel = extensions_panel,
     );
 
     let script = r#"
+  document.querySelectorAll('.tabBtn').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.tabBtn').forEach((other) => {
+        const active = other === tab;
+        other.classList.toggle('active', active);
+        other.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      document.querySelectorAll('.tabPanel').forEach((panel) => {
+        panel.classList.toggle('hidden', panel.dataset.panel !== tab.dataset.tab);
+      });
+      try { window.__nucleoIpc('settings-tab:' + tab.dataset.tab); } catch (_) {}
+    });
+  });
   document.querySelectorAll('.option[data-lang]').forEach((option) => {
     option.addEventListener('click', () => {
       if (option.classList.contains('active')) return;
       try { window.__nucleoIpc('lang:' + option.dataset.lang); } catch (_) {}
     });
   });
-  const hwToggle = document.getElementById('hwToggle');
-  if (hwToggle) {
-    hwToggle.addEventListener('click', () => {
-      const next = !hwToggle.classList.contains('on');
-      hwToggle.classList.toggle('on', next);
-      hwToggle.setAttribute('aria-checked', next ? 'true' : 'false');
-      try { window.__nucleoIpc('hwaccel:' + (next ? 'on' : 'off')); } catch (_) {}
+  function bindSwitch(id, message) {
+    const control = document.getElementById(id);
+    if (!control) return;
+    control.addEventListener('click', () => {
+      const next = !control.classList.contains('on');
+      control.classList.toggle('on', next);
+      control.setAttribute('aria-checked', next ? 'true' : 'false');
+      try { window.__nucleoIpc(message(next)); } catch (_) {}
     });
   }
+  bindSwitch('hwToggle', (next) => 'hwaccel:' + (next ? 'on' : 'off'));
+  bindSwitch('adblockToggle', (next) => 'adblock:' + (next ? 'on' : 'off'));
+  document.querySelectorAll('.extToggle').forEach((control) => {
+    control.addEventListener('click', () => {
+      const next = !control.classList.contains('on');
+      control.classList.toggle('on', next);
+      control.setAttribute('aria-checked', next ? 'true' : 'false');
+      try { window.__nucleoIpc('ext-toggle:' + control.dataset.ext + ':' + (next ? 'on' : 'off')); } catch (_) {}
+    });
+  });
+  document.querySelectorAll('[data-ext-remove]').forEach((button) => {
+    button.addEventListener('click', () => {
+      try { window.__nucleoIpc('ext-remove:' + button.dataset.extRemove); } catch (_) {}
+    });
+  });
+  const extAddFolder = document.getElementById('extAddFolder');
+  if (extAddFolder) extAddFolder.addEventListener('click', () => {
+    try { window.__nucleoIpc('ext-add-folder'); } catch (_) {}
+  });
+  const extAddCrx = document.getElementById('extAddCrx');
+  if (extAddCrx) extAddCrx.addEventListener('click', () => {
+    try { window.__nucleoIpc('ext-add-crx'); } catch (_) {}
+  });
+  const syncAll = document.getElementById('syncAll');
+  if (syncAll) syncAll.addEventListener('click', () => {
+    try { window.__nucleoIpc('sync:all'); } catch (_) {}
+  });
+  document.querySelectorAll('[data-sync]').forEach((button) => {
+    button.addEventListener('click', () => {
+      try { window.__nucleoIpc('sync:' + button.dataset.sync); } catch (_) {}
+    });
+  });
 "#;
     page_shell(language, language.settings(), &body, script)
 }
@@ -884,8 +1220,8 @@ mod tests {
     fn downloads_page_lists_entries_in_both_languages() {
         let downloads = Downloads::from_test_entries(vec![DownloadEntry {
             id: 7,
-            url: "https://example.com/Nucleo-0.3.0.zip".to_string(),
-            path: "C:\\Users\\Test User\\Downloads\\Nucleo-0.3.0.zip".to_string(),
+            url: "https://example.com/Nucleo-0.4.0.zip".to_string(),
+            path: "C:\\Users\\Test User\\Downloads\\Nucleo-0.4.0.zip".to_string(),
             state: DownloadState::Completed,
             started_at: 1_700_000_000,
             size: Some(2_727_943),
@@ -894,7 +1230,7 @@ mod tests {
         assert!(en.contains("<h1>Downloads</h1>"));
         assert!(en.contains("Search downloads"));
         assert!(en.contains("\"state\":\"done\""));
-        assert!(en.contains("Nucleo-0.3.0.zip"));
+        assert!(en.contains("Nucleo-0.4.0.zip"));
         let es = downloads_html(Language::Es, &downloads);
         assert!(es.contains("<h1>Descargas</h1>"));
         assert!(es.contains("Buscar en descargas"));
@@ -903,29 +1239,106 @@ mod tests {
         assert!(empty.contains("No downloads yet"));
     }
 
+    fn test_settings(language: Language) -> SettingsData {
+        SettingsData {
+            language,
+            hardware_acceleration: true,
+            adblock_enabled: true,
+            tab: SettingsTab::General,
+            sync_sources: Vec::new(),
+            sync_reports: Vec::new(),
+            extensions: Vec::new(),
+            extensions_error: None,
+            extension_message: None,
+            extension_message_is_error: false,
+        }
+    }
+
     #[test]
     fn settings_page_marks_active_language() {
-        let en = settings_html(Language::En, true);
+        let en = settings_html(&test_settings(Language::En));
         assert!(en.contains("<h1>Settings</h1>"));
         assert!(en.contains("Choose the language for Núcleo."));
         assert!(en.contains("data-lang=\"en\" role=\"radio\" aria-checked=\"true\""));
         assert!(en.contains("data-lang=\"es\" role=\"radio\" aria-checked=\"false\""));
-        let es = settings_html(Language::Es, true);
+        assert!(en.contains("data-tab=\"general\" role=\"tab\" aria-selected=\"true\""));
+        assert!(en.contains("data-tab=\"sync\""));
+        assert!(en.contains("data-tab=\"extensions\""));
+        let es = settings_html(&test_settings(Language::Es));
         assert!(es.contains("<h1>Configuración</h1>"));
         assert!(es.contains("Elige el idioma de Núcleo."));
         assert!(es.contains("data-lang=\"es\" role=\"radio\" aria-checked=\"true\""));
+        assert!(es.contains("Sincronizar datos"));
+        assert!(es.contains("Extensiones"));
     }
 
     #[test]
-    fn settings_page_shows_hardware_acceleration_switch() {
-        let on = settings_html(Language::En, true);
+    fn settings_page_shows_hardware_and_adblock_switches() {
+        let on = settings_html(&test_settings(Language::En));
         assert!(on.contains("Hardware acceleration"));
         assert!(on.contains("class=\"switch on\" id=\"hwToggle\" role=\"switch\" aria-checked=\"true\""));
         assert!(on.contains("Restart Núcleo to apply this change."));
-        let off = settings_html(Language::En, false);
-        assert!(off.contains("class=\"switch \" id=\"hwToggle\" role=\"switch\" aria-checked=\"false\""));
-        let es = settings_html(Language::Es, false);
+        assert!(on.contains("class=\"switch on\" id=\"adblockToggle\" role=\"switch\" aria-checked=\"true\""));
+        let mut off_data = test_settings(Language::En);
+        off_data.hardware_acceleration = false;
+        off_data.adblock_enabled = false;
+        let off = settings_html(&off_data);
+        assert!(off.contains("class=\"switch\" id=\"hwToggle\" role=\"switch\" aria-checked=\"false\""));
+        assert!(off.contains("class=\"switch\" id=\"adblockToggle\" role=\"switch\" aria-checked=\"false\""));
+        let es = settings_html(&off_data);
+        // Language is still English in off_data; build a Spanish variant.
+        assert!(es.contains("Hardware acceleration"));
+        let mut es_data = test_settings(Language::Es);
+        es_data.hardware_acceleration = false;
+        let es = settings_html(&es_data);
         assert!(es.contains("Aceleración de hardware"));
         assert!(es.contains("Reinicia Núcleo para aplicar este cambio."));
+        assert!(es.contains("Bloqueador de anuncios"));
+    }
+
+    #[test]
+    fn settings_sync_and_extensions_tabs_render_state() {
+        let mut data = test_settings(Language::Es);
+        data.tab = SettingsTab::Extensions;
+        data.sync_sources = crate::sync::BrowserKind::ALL
+            .iter()
+            .map(|kind| crate::sync::SourceInfo {
+                kind: *kind,
+                profile_count: if *kind == crate::sync::BrowserKind::Chrome { 2 } else { 0 },
+            })
+            .collect();
+        data.extensions = vec![crate::extensions::ExtensionInfo {
+            id: "abcdefghijklmnopabcdefghijklmnop".to_string(),
+            name: "Mi extensión".to_string(),
+            enabled: true,
+        }];
+        let html = settings_html(&data);
+        assert!(html.contains("data-panel=\"extensions\""));
+        assert!(html.contains("Mi extensión"));
+        assert!(html.contains("data-ext=\"abcdefghijklmnopabcdefghijklmnop\""));
+        assert!(html.contains("data-ext-remove=\"abcdefghijklmnopabcdefghijklmnop\""));
+        assert!(html.contains("Añadir carpeta…"));
+        assert!(html.contains("2 perfiles encontrados"));
+        assert!(html.contains("No encontrado"));
+        data.tab = SettingsTab::Sync;
+        data.sync_reports = vec![crate::sync::SyncReport {
+            kind: crate::sync::BrowserKind::Chrome,
+            history_added: 12,
+            cookies_imported: 4,
+            cookies_skipped: 1,
+            errors: Vec::new(),
+        }];
+        let html = settings_html(&data);
+        assert!(html.contains("Sincronizado Google Chrome: +12 historial, 4 cookies, 1 omitidas (protegidas o ilegibles)."));
+        assert!(html.contains("data-sync=\"chrome\""));
+    }
+
+    #[test]
+    fn settings_tab_roundtrip() {
+        for tab in [SettingsTab::General, SettingsTab::Sync, SettingsTab::Extensions] {
+            assert_eq!(SettingsTab::from_id(tab.id()), Some(tab));
+        }
+        assert_eq!(SettingsTab::from_id("extensiones"), Some(SettingsTab::Extensions));
+        assert_eq!(SettingsTab::from_id("nope"), None);
     }
 }

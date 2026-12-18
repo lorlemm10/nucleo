@@ -5,7 +5,7 @@ use url::Url;
 
 use crate::config::{data_file, escape_field, unescape_field, write_atomic};
 
-pub const MAX_HISTORY: usize = 500;
+pub const MAX_HISTORY: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
@@ -72,6 +72,53 @@ impl History {
         self.entries.truncate(MAX_HISTORY);
         self.save();
         true
+    }
+
+    /// Merge entries imported from another browser. New URLs and newer visits
+    /// are kept; the list stays sorted from newest to oldest.
+    /// Merge imported visits. Returns how many new pages remain in the history
+    /// after the size cap is applied, so a sync report never counts entries
+    /// that were dropped.
+    pub fn merge(&mut self, incoming: &[HistoryEntry]) -> usize {
+        let previously_known: std::collections::HashSet<String> =
+            self.entries.iter().map(|entry| entry.url.clone()).collect();
+        let mut touched = false;
+        for entry in incoming {
+            if !is_web_url(&entry.url) || entry.visited_at == 0 {
+                continue;
+            }
+            let title = if entry.title.trim().is_empty() {
+                host_of(&entry.url)
+            } else {
+                entry.title.trim().to_string()
+            };
+            match self.entries.iter_mut().find(|existing| existing.url == entry.url) {
+                Some(existing) => {
+                    if entry.visited_at > existing.visited_at {
+                        existing.visited_at = entry.visited_at;
+                        existing.title = title;
+                        touched = true;
+                    }
+                }
+                None => {
+                    self.entries.push(HistoryEntry {
+                        url: entry.url.clone(),
+                        title,
+                        visited_at: entry.visited_at,
+                    });
+                    touched = true;
+                }
+            }
+        }
+        if touched {
+            self.entries.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
+            self.entries.truncate(MAX_HISTORY);
+            self.save();
+        }
+        self.entries
+            .iter()
+            .filter(|entry| !previously_known.contains(&entry.url))
+            .count()
     }
 
     /// Update the title of an existing entry once the page reports it.
@@ -220,6 +267,44 @@ mod tests {
         }];
         let text = serialize_history(&entries);
         assert_eq!(parse_history(&text), entries);
+    }
+
+    #[test]
+    fn merges_imported_history_newest_first() {
+        let mut history = memory_history();
+        history.record("https://example.com/", "Example", 100);
+        let incoming = vec![
+            HistoryEntry {
+                url: "https://example.com/".to_string(),
+                title: "Example updated".to_string(),
+                visited_at: 50,
+            },
+            HistoryEntry {
+                url: "https://example.com/".to_string(),
+                title: "Example newer".to_string(),
+                visited_at: 200,
+            },
+            HistoryEntry {
+                url: "https://rust-lang.org/".to_string(),
+                title: "".to_string(),
+                visited_at: 150,
+            },
+            HistoryEntry {
+                url: "javascript:alert(1)".to_string(),
+                title: "Bad".to_string(),
+                visited_at: 300,
+            },
+        ];
+        let changed = history.merge(&incoming);
+        assert_eq!(changed, 1);
+        assert_eq!(history.entries().len(), 2);
+        assert_eq!(history.entries()[0].url, "https://example.com/");
+        assert_eq!(history.entries()[0].title, "Example newer");
+        assert_eq!(history.entries()[0].visited_at, 200);
+        assert_eq!(history.entries()[1].url, "https://rust-lang.org/");
+        assert_eq!(history.entries()[1].title, "rust-lang.org");
+        // Importing the same data again changes nothing.
+        assert_eq!(history.merge(&incoming), 0);
     }
 
     #[test]

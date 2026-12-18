@@ -52,6 +52,7 @@ pub enum UiAction {
     Home,
     SelectEngine(EngineId),
     OpenInternal(InternalPage),
+    ToggleAdblock,
     FocusContent,
     FocusOmnibox,
 }
@@ -583,10 +584,11 @@ impl UiState {
 
         // ── Address bar ──────────────────────────────────────────────────────
         let menu_btn_rect = r(w - 46.0, 52.0, 36.0, 36.0);
+        let shield_btn_rect = r(w - 88.0, 52.0, 36.0, 36.0);
         let engine_label = engine.name();
         let label_w = measure(&painter, engine_label, semibold(13.0));
         let pill_w = 12.0 + 16.0 + 7.0 + label_w + 6.0 + 9.0 + 11.0;
-        let pill_rect = r(w - 52.0 - pill_w, 52.0, pill_w, 36.0);
+        let pill_rect = r(w - 96.0 - pill_w, 52.0, pill_w, 36.0);
         let bar_x = 166.0;
         let bar_right = (pill_rect.min.x - origin.x - 10.0).max(bar_x + 120.0);
         let bar_rect = r(bar_x, 52.0, bar_right - bar_x, 36.0);
@@ -784,6 +786,55 @@ impl UiState {
             if !self.engine_menu_open && !self.editing {
                 actions.push(UiAction::FocusContent);
             }
+        }
+
+        // ── Ad blocker button ────────────────────────────────────────────────
+        let adblock_on = browser.adblock_enabled();
+        let shield_resp = ui.interact(
+            shield_btn_rect,
+            ui.scope_id().with("adblock-button"),
+            Sense::click(),
+        )
+        .on_hover_text(lang.adblock_toggle_hint(adblock_on));
+        let shield_hover = shield_resp.hovered();
+        if adblock_on {
+            painter.rect_filled(
+                shield_btn_rect,
+                CornerRadius::same(11),
+                blend(C_NAV, C_GREEN, if shield_hover { 0.24 } else { 0.12 }),
+            );
+            painter.rect_stroke(
+                shield_btn_rect,
+                CornerRadius::same(11),
+                Stroke::new(1.0, blend(C_NAV, C_GREEN, if shield_hover { 0.85 } else { 0.5 })),
+                StrokeKind::Inside,
+            );
+        } else if shield_hover {
+            painter.rect_filled(shield_btn_rect, CornerRadius::same(11), C_HOVER);
+        }
+        let shield_color = if adblock_on {
+            if shield_hover { Color32::from_rgb(130, 236, 190) } else { C_GREEN }
+        } else if shield_hover {
+            C_DIM
+        } else {
+            C_FAINT
+        };
+        draw_icon(&painter, shield_btn_rect.center(), 18.0, Icon::Shield, shield_color, 1.7);
+        if !adblock_on {
+            let c = shield_btn_rect.center();
+            painter.line_segment(
+                [c + vec2(-7.0, 7.0), c + vec2(7.0, -7.0)],
+                Stroke::new(2.0, shield_color),
+            );
+        }
+        if shield_hover {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if shield_resp.clicked() {
+            self.engine_menu_open = false;
+            self.menu_open = false;
+            ctx.request_repaint();
+            actions.push(UiAction::ToggleAdblock);
         }
 
         // ── Menu button ──────────────────────────────────────────────────────
@@ -1049,8 +1100,9 @@ impl UiState {
                 StrokeKind::Inside,
             );
             let shield_center = pos2(status_rect.min.x + 24.0, status_rect.center().y);
-            painter.circle_filled(shield_center, 14.0, with_alpha(C_GREEN, 34));
-            draw_icon(&painter, shield_center, 15.0, Icon::Shield, C_GREEN, 1.6);
+            let shield_tone = if adblock_on { C_GREEN } else { C_FAINT };
+            painter.circle_filled(shield_center, 14.0, with_alpha(shield_tone, 34));
+            draw_icon(&painter, shield_center, 15.0, Icon::Shield, shield_tone, 1.6);
             painter.text(
                 pos2(status_rect.min.x + 46.0, status_rect.center().y - 8.0),
                 Align2::LEFT_CENTER,
@@ -1061,7 +1113,7 @@ impl UiState {
             painter.text(
                 pos2(status_rect.min.x + 46.0, status_rect.center().y + 8.0),
                 Align2::LEFT_CENTER,
-                lang.adblock_status(browser.blocked_count()),
+                lang.adblock_status(adblock_on, browser.blocked_count()),
                 font(11.5),
                 C_DIM,
             );

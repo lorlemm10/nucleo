@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publish Núcleo on GitHub: create the repository (if needed), push main and the tag,
-# and create the v0.3.0 release with Nucleo-Setup.exe and the portable ZIP.
+# and create the v0.4.0 release with Nucleo-Setup.exe and the portable ZIP.
 #
 # Requirements: git, GitHub CLI (gh) and a signed-in session: gh auth login
 # Usage: bash scripts/publish-github.sh [repository-name]
@@ -8,10 +8,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 REPO_NAME="${1:-nucleo}"
-TAG="v0.3.0"
+TAG="v0.4.0"
 SETUP="dist/Nucleo-Setup.exe"
-ZIP="dist/Nucleo-0.3.0-win64.zip"
-NOTES="docs/release-v0.3.0.md"
+ZIP="dist/Nucleo-0.4.0-win64.zip"
+NOTES="docs/release-v0.4.0.md"
 
 GH="$(command -v gh 2>/dev/null || true)"
 if [ -z "$GH" ] && [ -x "$HOME/.local/tools/gh/bin/gh.exe" ]; then
@@ -41,7 +41,7 @@ fi
 if ! git remote get-url origin >/dev/null 2>&1; then
   echo "==> Creating public GitHub repository $REPO_NAME"
   "$GH" repo create "$REPO_NAME" --public --source=. --remote=origin \
-    --description "Núcleo: a lightweight Windows web browser written in Rust, with a native ad blocker (including YouTube), history, downloads, app shortcuts, hardware acceleration control and Tor (DuckDuckGo) and Chrononium (Google) search engines" \
+    --description "Núcleo: a lightweight Windows web browser written in Rust, with a native ad blocker (including YouTube) you can switch off, data sync from Chrome/Edge/Brave/Firefox, Chrome extensions, a customizable start page background, hardware acceleration control and Tor (DuckDuckGo) and Chrononium (Google) search engines" \
     --push
 else
   echo "==> Pushing main to origin"
@@ -53,12 +53,12 @@ git push origin "$TAG"
 
 if "$GH" release view "$TAG" >/dev/null 2>&1; then
   echo "==> Release $TAG already exists; updating files"
-  "$GH" release edit "$TAG" --title "Núcleo 0.3.0" --notes-file "$NOTES"
+  "$GH" release edit "$TAG" --title "Núcleo 0.4.0" --notes-file "$NOTES"
   "$GH" release upload "$TAG" "$SETUP" "$ZIP" --clobber
 else
   echo "==> Creating release $TAG"
   "$GH" release create "$TAG" "$SETUP" "$ZIP" \
-    --title "Núcleo 0.3.0" \
+    --title "Núcleo 0.4.0" \
     --notes-file "$NOTES"
 fi
 

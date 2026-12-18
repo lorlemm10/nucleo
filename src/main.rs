@@ -1,14 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adblock;
+mod base64;
 mod browser;
 mod config;
+mod crypt;
+mod dialogs;
 mod downloads;
 mod engines;
+mod extensions;
 mod history;
 mod i18n;
+mod json;
 mod pages;
+mod sqlite;
 mod start_page;
+mod sync;
 mod ui;
 
 use std::num::NonZeroU32;
@@ -353,6 +360,11 @@ impl App {
                         browser.focus_active();
                     }
                 }
+                UiAction::ToggleAdblock => {
+                    let enabled = !browser.adblock_enabled();
+                    browser.set_adblock(enabled);
+                    config::save(&browser.config());
+                }
                 UiAction::FocusContent => {
                     ui.editing = false;
                     browser.focus_active();
@@ -522,6 +534,76 @@ impl App {
                     if !ui.editing && on_internal(browser, TabKind::Settings) {
                         browser.focus_active();
                     }
+                }
+            }
+            BrowserEvent::SetAdblock { enabled } => {
+                if browser.adblock_enabled() != enabled {
+                    browser.set_adblock(enabled);
+                    config::save(&browser.config());
+                }
+                if !ui.editing
+                    && (on_internal(browser, TabKind::Settings) || on_internal(browser, TabKind::Start))
+                {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::SettingsTab { tab } => {
+                browser.set_settings_tab(tab);
+            }
+            BrowserEvent::BackgroundColor { color } => {
+                if browser.set_background_color(&color) {
+                    config::save(&browser.config());
+                    if on_internal(browser, TabKind::Start) && !ui.editing {
+                        browser.focus_active();
+                    }
+                }
+            }
+            BrowserEvent::BackgroundPhoto => {
+                let parent = gl_window.as_ref().and_then(|window| hwnd_of(window.window()));
+                if browser.choose_background_image(parent) {
+                    config::save(&browser.config());
+                }
+                if on_internal(browser, TabKind::Start) && !ui.editing {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::BackgroundReset => {
+                browser.reset_background();
+                config::save(&browser.config());
+                if on_internal(browser, TabKind::Start) && !ui.editing {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::Sync { target } => {
+                browser.sync(&target);
+                if on_internal(browser, TabKind::Settings) && !ui.editing {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::ExtensionAddFolder => {
+                let parent = gl_window.as_ref().and_then(|window| hwnd_of(window.window()));
+                browser.add_extension_folder(parent);
+                if on_internal(browser, TabKind::Settings) && !ui.editing {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::ExtensionAddCrx => {
+                let parent = gl_window.as_ref().and_then(|window| hwnd_of(window.window()));
+                browser.add_extension_crx(parent);
+                if on_internal(browser, TabKind::Settings) && !ui.editing {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::ExtensionToggle { id, enabled } => {
+                browser.toggle_extension(&id, enabled);
+                if on_internal(browser, TabKind::Settings) && !ui.editing {
+                    browser.focus_active();
+                }
+            }
+            BrowserEvent::ExtensionRemove { id } => {
+                browser.remove_extension(&id);
+                if on_internal(browser, TabKind::Settings) && !ui.editing {
+                    browser.focus_active();
                 }
             }
             BrowserEvent::OpenUrl { url } => {
@@ -737,6 +819,16 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(egui) = self.egui.as_mut() {
             egui.destroy();
         }
+    }
+}
+
+// ── Window helpers ───────────────────────────────────────────────────────────
+
+fn hwnd_of(window: &Window) -> Option<isize> {
+    use winit::raw_window_handle::RawWindowHandle;
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
     }
 }
 

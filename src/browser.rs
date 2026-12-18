@@ -1,24 +1,27 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{
     NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
-    WebViewBuilderExtWindows,
+    WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
 use crate::UserEvent;
 use crate::adblock;
 use crate::config::{self, Config};
+use crate::dialogs;
 use crate::downloads::{self, DownloadState, Downloads};
 use crate::engines::{EngineId, Target, clean_title, host_title, resolve_target};
+use crate::extensions;
 use crate::history::{History, is_web_url, now_unix};
 use crate::i18n::Language;
-use crate::pages::{self, InternalPage};
+use crate::pages::{self, InternalPage, SettingsData, SettingsTab};
 use crate::start_page::start_page_html;
+use crate::sync::{self, BrowserKind, SyncReport};
 
 /// Base height of the Rust-drawn browser chrome (tab strip + navigation bar).
 pub const BASE_CHROME_HEIGHT: f32 = 98.0;
@@ -100,6 +103,16 @@ pub enum BrowserEvent {
     SelectEngine { engine: EngineId },
     SetLanguage { language: Language },
     SetHardwareAcceleration { enabled: bool },
+    SetAdblock { enabled: bool },
+    SettingsTab { tab: SettingsTab },
+    BackgroundColor { color: String },
+    BackgroundPhoto,
+    BackgroundReset,
+    Sync { target: String },
+    ExtensionAddFolder,
+    ExtensionAddCrx,
+    ExtensionToggle { id: String, enabled: bool },
+    ExtensionRemove { id: String },
     OpenUrl { url: String },
     HistoryDelete { url: String },
     HistoryClear,
@@ -124,6 +137,12 @@ pub struct Tab {
     suspended: bool,
     /// A local page changed while the tab was parked; reload it on wake.
     needs_reload: bool,
+    /// Local page the tab was showing before it loaded a web page. Used to
+    /// restore the right page and tab state when the user goes back.
+    local_origin: Option<TabKind>,
+    /// WebView2 script id of the ad blocker, so it can be removed when the
+    /// user turns the blocker off.
+    adblock_script_id: Option<String>,
 }
 
 impl Tab {
@@ -209,10 +228,10 @@ fn resume_webview(webview: &WebView) {
 
     let raw = webview.webview();
     if let Ok(webview3) = raw.cast::<ICoreWebView2_3>() {
-        let mut suspended = windows::core::BOOL(0);
-        if unsafe { webview3.IsSuspended(&mut suspended) }.is_ok() && suspended.as_bool() {
-            let _ = unsafe { webview3.Resume() };
-        }
+        // Always call Resume: TrySuspend is asynchronous, so IsSuspended can
+        // still report false while a suspend is on its way. Resume cancels or
+        // reverses it, and has no effect on a tab that is already running.
+        let _ = unsafe { webview3.Resume() };
     }
 }
 
@@ -222,6 +241,13 @@ pub struct Browser {
     pub engine: EngineId,
     pub language: Language,
     hardware_acceleration: bool,
+    adblock_enabled: bool,
+    adblock_gate: Arc<AtomicBool>,
+    start_background: String,
+    background_notice: Option<String>,
+    settings_tab: SettingsTab,
+    last_sync: Vec<SyncReport>,
+    extension_notice: Option<(bool, String)>,
     history: History,
     downloads: Downloads,
     blocked: Arc<AtomicU64>,
@@ -248,6 +274,13 @@ impl Browser {
             engine: config.engine,
             language: config.language,
             hardware_acceleration: config.hardware_acceleration,
+            adblock_enabled: config.adblock,
+            adblock_gate: Arc::new(AtomicBool::new(config.adblock)),
+            start_background: config.start_background.clone(),
+            background_notice: None,
+            settings_tab: SettingsTab::General,
+            last_sync: Vec::new(),
+            extension_notice: None,
             history: History::load(),
             downloads: Downloads::load(),
             blocked: Arc::new(AtomicU64::new(0)),
@@ -286,12 +319,18 @@ impl Browser {
         self.hardware_acceleration
     }
 
+    pub fn adblock_enabled(&self) -> bool {
+        self.adblock_enabled
+    }
+
     /// Current settings, ready to save with [`config::save`].
     pub fn config(&self) -> Config {
         Config {
             engine: self.engine,
             language: self.language,
             hardware_acceleration: self.hardware_acceleration,
+            adblock: self.adblock_enabled,
+            start_background: self.start_background.clone(),
         }
     }
 
@@ -329,37 +368,66 @@ impl Browser {
         }
     }
 
-    fn html_for_kind(&self, kind: TabKind) -> String {
+    fn settings_data(&self) -> SettingsData {
+        let (extensions_list, extensions_error) = match self.tabs.get(self.active) {
+            Some(tab) => match extensions::list(&tab.webview.webview()) {
+                Ok(list) => (list, None),
+                Err(error) => (Vec::new(), Some(self.language.extensions_error(&error))),
+            },
+            None => (Vec::new(), None),
+        };
+        let (extension_message, extension_message_is_error) = match &self.extension_notice {
+            Some((is_error, message)) => (Some(message.clone()), *is_error),
+            None => (None, false),
+        };
+        SettingsData {
+            language: self.language,
+            hardware_acceleration: self.hardware_acceleration,
+            adblock_enabled: self.adblock_enabled,
+            tab: self.settings_tab,
+            sync_sources: sync::sources(),
+            sync_reports: self.last_sync.clone(),
+            extensions: extensions_list,
+            extensions_error,
+            extension_message,
+            extension_message_is_error,
+        }
+    }
+
+    /// Complete HTML for a local page, with the per-session IPC token.
+    fn local_html(&self, kind: TabKind) -> Option<String> {
         let html = match kind {
-            TabKind::Start => start_page_html(self.engine, self.language),
+            TabKind::Start => start_page_html(
+                self.engine,
+                self.language,
+                &self.start_background,
+                self.background_notice.as_deref(),
+            ),
             TabKind::History => pages::history_html(self.language, &self.history),
             TabKind::Downloads => pages::downloads_html(self.language, &self.downloads),
-            TabKind::Settings => {
-                pages::settings_html(self.language, self.hardware_acceleration)
-            }
-            TabKind::Web => String::new(),
+            TabKind::Settings => pages::settings_html(&self.settings_data()),
+            TabKind::Web => return None,
         };
-        html.replace("%%IPC_TOKEN%%", &self.ipc_token)
+        Some(html.replace("%%IPC_TOKEN%%", &self.ipc_token))
+    }
+
+    fn html_for_kind(&self, kind: TabKind) -> String {
+        self.local_html(kind).unwrap_or_default()
     }
 
     /// Reload the local pages of the given kinds with fresh HTML.
     fn reload_internal(&mut self, kinds: &[TabKind]) {
-        let engine = self.engine;
-        let language = self.language;
-        let hardware_acceleration = self.hardware_acceleration;
-        let token = self.ipc_token.clone();
-        for tab in &mut self.tabs {
-            if !kinds.contains(&tab.kind) || !tab.kind.is_internal() {
-                continue;
+        let mut pages_html: Vec<(TabKind, String)> = Vec::new();
+        for kind in kinds {
+            if let Some(html) = self.local_html(*kind) {
+                pages_html.push((*kind, html));
             }
-            let html = match tab.kind {
-                TabKind::Start => start_page_html(engine, language),
-                TabKind::History => pages::history_html(language, &self.history),
-                TabKind::Downloads => pages::downloads_html(language, &self.downloads),
-                TabKind::Settings => pages::settings_html(language, hardware_acceleration),
-                TabKind::Web => continue,
+        }
+        let language = self.language;
+        for tab in &mut self.tabs {
+            let Some((_, html)) = pages_html.iter().find(|(kind, _)| *kind == tab.kind) else {
+                continue;
             };
-            let html = html.replace("%%IPC_TOKEN%%", &token);
             tab.title = match tab.kind {
                 TabKind::Start => language.new_tab().to_string(),
                 other => other
@@ -375,7 +443,7 @@ impl Browser {
                 tab.needs_reload = true;
             } else {
                 tab.needs_reload = false;
-                let _ = tab.webview.load_html(&html);
+                let _ = tab.webview.load_html(html);
             }
         }
     }
@@ -392,6 +460,12 @@ impl Browser {
         }
         tab.needs_reload = false;
         let kind = tab.kind;
+        if kind == TabKind::Web {
+            // A web tab that was open while the ad blocker changed state.
+            let _ = tab.webview.reload();
+            tab.loading = true;
+            return;
+        }
         if !kind.is_internal() {
             return;
         }
@@ -410,9 +484,11 @@ impl Browser {
         bounds: Rect,
         proxy: &EventLoopProxy<UserEvent>,
         blocked: Arc<AtomicU64>,
+        adblock_enabled: bool,
+        adblock_gate: Arc<AtomicBool>,
         ipc_token: &str,
         hardware_acceleration: bool,
-    ) -> wry::Result<WebView> {
+    ) -> wry::Result<(WebView, Option<String>)> {
         let p_nav = proxy.clone();
         let p_load = proxy.clone();
         let p_title = proxy.clone();
@@ -425,15 +501,12 @@ impl Browser {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
 
-        let init_script = format!(
-            "{INIT_SCRIPT}\n{}\n{}",
-            adblock::cosmetic_script(),
-            adblock::youtube_script()
-        );
+        let init_script = INIT_SCRIPT.to_string();
         let token_prefix = format!("{ipc_token}|");
 
         let builder = WebViewBuilder::new_with_web_context(web_context)
             .with_bounds(bounds)
+            .with_browser_extensions_enabled(true)
             .with_user_agent(USER_AGENT)
             .with_additional_browser_args(browser_arguments(hardware_acceleration))
             .with_focused(false)
@@ -513,6 +586,44 @@ impl Browser {
                             }
                             _ => None,
                         }
+                    } else if let Some(value) = message.strip_prefix("adblock:") {
+                        match value {
+                            "on" | "1" | "true" => Some(BrowserEvent::SetAdblock { enabled: true }),
+                            "off" | "0" | "false" => Some(BrowserEvent::SetAdblock { enabled: false }),
+                            _ => None,
+                        }
+                    } else if let Some(value) = message.strip_prefix("settings-tab:") {
+                        SettingsTab::from_id(value).map(|tab| BrowserEvent::SettingsTab { tab })
+                    } else if let Some(color) = message.strip_prefix("bg-color:") {
+                        Some(BrowserEvent::BackgroundColor {
+                            color: color.to_string(),
+                        })
+                    } else if message == "bg-photo" {
+                        Some(BrowserEvent::BackgroundPhoto)
+                    } else if message == "bg-reset" {
+                        Some(BrowserEvent::BackgroundReset)
+                    } else if let Some(value) = message.strip_prefix("sync:") {
+                        Some(BrowserEvent::Sync {
+                            target: value.to_string(),
+                        })
+                    } else if message == "ext-add-folder" {
+                        Some(BrowserEvent::ExtensionAddFolder)
+                    } else if message == "ext-add-crx" {
+                        Some(BrowserEvent::ExtensionAddCrx)
+                    } else if let Some(value) = message.strip_prefix("ext-toggle:") {
+                        match value.rsplit_once(':') {
+                            Some((id, "on")) => Some(BrowserEvent::ExtensionToggle {
+                                id: id.to_string(),
+                                enabled: true,
+                            }),
+                            Some((id, "off")) => Some(BrowserEvent::ExtensionToggle {
+                                id: id.to_string(),
+                                enabled: false,
+                            }),
+                            _ => None,
+                        }
+                    } else if let Some(id) = message.strip_prefix("ext-remove:") {
+                        Some(BrowserEvent::ExtensionRemove { id: id.to_string() })
                     } else if message == "history-clear" {
                         Some(BrowserEvent::HistoryClear)
                     } else if let Some(url) = message.strip_prefix("history-delete:") {
@@ -554,9 +665,22 @@ impl Browser {
         let webview = builder
             .with_html(initial_html.unwrap_or(""))
             .build_as_child(window)?;
-        if let Err(error) = adblock::attach(&webview, blocked) {
+        if let Err(error) = adblock::attach(&webview, blocked, adblock_gate) {
             eprintln!("adblock: {error}");
         }
+        // The cosmetic and YouTube scripts are registered separately so they
+        // can be removed when the user turns the ad blocker off.
+        let script_id = if adblock_enabled {
+            match adblock::add_document_script(&webview, &adblock::adblock_script()) {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    eprintln!("adblock: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         // Navigate only after the blocker is attached, so the first page load
         // is filtered too.
         if let Some(url) = initial_url {
@@ -564,7 +688,7 @@ impl Browser {
                 eprintln!("Could not open {url}: {error}");
             }
         }
-        Ok(webview)
+        Ok((webview, script_id))
     }
 
     /// Create a tab. `NewTabContent::Start` opens the local start page.
@@ -623,7 +747,7 @@ impl Browser {
         };
 
         let ipc_token = self.ipc_token.clone();
-        let webview = Self::build_webview(
+        let (webview, adblock_script_id) = Self::build_webview(
             window,
             &mut self.web_context,
             id,
@@ -632,6 +756,8 @@ impl Browser {
             bounds,
             proxy,
             self.blocked.clone(),
+            self.adblock_enabled,
+            self.adblock_gate.clone(),
             &ipc_token,
             self.hardware_acceleration,
         )
@@ -660,6 +786,8 @@ impl Browser {
             webview,
             suspended: false,
             needs_reload: false,
+            local_origin: None,
+            adblock_script_id,
         });
         self.active = self.tabs.len() - 1;
         Ok(id)
@@ -741,24 +869,22 @@ impl Browser {
 
     /// Load an internal page in the active tab.
     pub fn open_internal_in_active(&mut self, page: InternalPage) {
-        let html = match page {
-            InternalPage::History => pages::history_html(self.language, &self.history),
-            InternalPage::Downloads => pages::downloads_html(self.language, &self.downloads),
-            InternalPage::Settings => {
-                pages::settings_html(self.language, self.hardware_acceleration)
-            }
-        };
-        let html = html.replace("%%IPC_TOKEN%%", &self.ipc_token);
         let kind = match page {
             InternalPage::History => TabKind::History,
             InternalPage::Downloads => TabKind::Downloads,
             InternalPage::Settings => TabKind::Settings,
         };
+        let Some(html) = self.local_html(kind) else {
+            return;
+        };
+        let title = page.title(self.language).to_string();
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.kind = kind;
-            tab.title = page.title(self.language).to_string();
+            tab.title = title;
             tab.url.clear();
             tab.loading = false;
+            tab.local_origin = None;
+            tab.needs_reload = false;
             let _ = tab.webview.load_html(&html);
         }
     }
@@ -779,10 +905,12 @@ impl Browser {
                 let Some(tab) = self.tabs.get_mut(self.active) else {
                     return false;
                 };
-                let was_internal = tab.kind.is_internal();
+                if tab.kind.is_internal() {
+                    tab.local_origin = Some(tab.kind);
+                }
                 tab.kind = TabKind::Web;
                 tab.url = url.clone();
-                if was_internal || tab.title.trim().is_empty() {
+                if tab.title.trim().is_empty() || tab.local_origin.is_some() {
                     tab.title = host_title(&url, language);
                 }
                 tab.loading = true;
@@ -797,13 +925,21 @@ impl Browser {
     }
 
     pub fn go_home(&mut self) {
-        let html = start_page_html(self.engine, self.language).replace("%%IPC_TOKEN%%", &self.ipc_token);
+        let html = start_page_html(
+            self.engine,
+            self.language,
+            &self.start_background,
+            self.background_notice.as_deref(),
+        )
+        .replace("%%IPC_TOKEN%%", &self.ipc_token);
         let title = self.language.new_tab().to_string();
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.kind = TabKind::Start;
             tab.url.clear();
             tab.title = title;
             tab.loading = false;
+            tab.local_origin = None;
+            tab.needs_reload = false;
             let _ = tab.webview.load_html(&html);
         }
     }
@@ -883,6 +1019,280 @@ impl Browser {
         ]);
     }
 
+    /// Turn the native ad blocker on or off. Already open web pages reload so
+    /// the cosmetic filters and the YouTube hooks match the new state, and
+    /// blocked requests pass through immediately when it is off.
+    pub fn set_adblock(&mut self, enabled: bool) {
+        if self.adblock_enabled == enabled {
+            return;
+        }
+        self.adblock_enabled = enabled;
+        self.adblock_gate.store(enabled, Ordering::Relaxed);
+        let script = adblock::adblock_script();
+        let active_id = self.active_id();
+        for tab in &mut self.tabs {
+            if enabled {
+                if tab.adblock_script_id.is_none() {
+                    match adblock::add_document_script(&tab.webview, &script) {
+                        Ok(id) => tab.adblock_script_id = Some(id),
+                        Err(error) => eprintln!("adblock: {error}"),
+                    }
+                }
+            } else {
+                if let Some(id) = tab.adblock_script_id.take() {
+                    adblock::remove_document_script(&tab.webview, &id);
+                }
+                if tab.kind == TabKind::Web {
+                    let _ = tab.webview.evaluate_script(
+                        "(function(){var s=document.getElementById('nucleo-adblock-style');if(s)s.remove();})();",
+                    );
+                }
+            }
+            // Inactive web tabs are parked and reload when selected again, so
+            // every open page picks up the new blocker state.
+            if tab.kind == TabKind::Web && Some(tab.id) != active_id {
+                tab.needs_reload = true;
+            }
+        }
+        match self.active_tab().map(|tab| tab.kind) {
+            Some(TabKind::Web) => self.reload_active(),
+            Some(TabKind::Settings) => self.reload_internal(&[TabKind::Settings]),
+            _ => {}
+        }
+    }
+
+    pub fn set_settings_tab(&mut self, tab: SettingsTab) {
+        self.settings_tab = tab;
+        if tab != SettingsTab::Extensions {
+            self.extension_notice = None;
+        }
+    }
+
+    // ── Start page background ────────────────────────────────────────────────
+    pub fn set_background_color(&mut self, color: &str) -> bool {
+        let value = config::normalize_background(&format!(
+            "color:{}",
+            color.trim().trim_start_matches('#')
+        ));
+        if value.is_empty() {
+            return false;
+        }
+        self.start_background = value;
+        self.background_notice = None;
+        self.reload_internal(&[TabKind::Start]);
+        true
+    }
+
+    pub fn reset_background(&mut self) {
+        self.start_background.clear();
+        self.background_notice = None;
+        self.reload_internal(&[TabKind::Start]);
+    }
+
+    fn background_error(&mut self, message: &str) {
+        self.background_notice = Some(message.to_string());
+        self.reload_internal(&[TabKind::Start]);
+        self.background_notice = None;
+    }
+
+    /// Let the user pick a photo from their own files and use it as the start
+    /// page background. The image is copied into Núcleo's data folder.
+    pub fn choose_background_image(&mut self, parent: Option<isize>) -> bool {
+        let title = self.language.background_dialog_title();
+        let filter = self.language.background_dialog_filter();
+        let Some(path) = dialogs::pick_file(
+            parent,
+            title,
+            filter,
+            "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp",
+        ) else {
+            return false;
+        };
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
+            let message = self.language.background_bad_type();
+            self.background_error(message);
+            return false;
+        }
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            let message = self.language.background_read_error();
+            self.background_error(message);
+            return false;
+        };
+        if metadata.len() > 25 * 1024 * 1024 {
+            let message = self.language.background_too_large();
+            self.background_error(message);
+            return false;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            let message = self.language.background_read_error();
+            self.background_error(message);
+            return false;
+        };
+        if bytes.is_empty() {
+            let message = self.language.background_read_error();
+            self.background_error(message);
+            return false;
+        }
+        let Some(dir) = config::data_file("backgrounds") else {
+            let message = self.language.background_read_error();
+            self.background_error(message);
+            return false;
+        };
+        if std::fs::create_dir_all(&dir).is_err() {
+            let message = self.language.background_read_error();
+            self.background_error(message);
+            return false;
+        }
+        let file_name = format!("background.{extension}");
+        if std::fs::write(dir.join(&file_name), &bytes).is_err() {
+            let message = self.language.background_read_error();
+            self.background_error(message);
+            return false;
+        }
+        // Keep only the current photo.
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name != file_name && entry.path().is_file() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        self.start_background = format!("image:{file_name}");
+        self.background_notice = None;
+        self.reload_internal(&[TabKind::Start]);
+        true
+    }
+
+    // ── Syncing browser data ─────────────────────────────────────────────────
+    /// Import history and cookies from one browser (or all detected browsers
+    /// when `target` is `"all"`). Returns `true` when something was attempted.
+    pub fn sync(&mut self, target: &str) -> bool {
+        self.settings_tab = SettingsTab::Sync;
+        self.extension_notice = None;
+        let available: Vec<BrowserKind> = sync::sources()
+            .into_iter()
+            .filter(|source| source.profile_count > 0)
+            .map(|source| source.kind)
+            .collect();
+        let kinds: Vec<BrowserKind> = if target.eq_ignore_ascii_case("all") {
+            available
+        } else {
+            BrowserKind::from_id(target).into_iter().collect()
+        };
+        if kinds.is_empty() {
+            return false;
+        }
+        let mut reports = Vec::new();
+        for kind in kinds {
+            let collected = sync::collect(kind);
+            let history_added = self.history.merge(&collected.history);
+            let (imported, failed) = {
+                let raw = self.tabs.get(self.active).map(|tab| tab.webview.webview());
+                match raw {
+                    Some(raw) => sync::inject_cookies(&raw, &collected.cookies),
+                    None => (0, collected.cookies.len()),
+                }
+            };
+            reports.push(SyncReport {
+                kind,
+                history_added,
+                cookies_imported: imported,
+                cookies_skipped: collected.cookies_skipped + failed,
+                errors: collected.errors,
+            });
+        }
+        self.last_sync = reports;
+        self.reload_internal(&[TabKind::History, TabKind::Settings]);
+        true
+    }
+
+    // ── Extensions ───────────────────────────────────────────────────────────
+    fn extension_message(&mut self, is_error: bool, message: String) {
+        self.extension_notice = Some((is_error, message));
+        self.settings_tab = SettingsTab::Extensions;
+        self.reload_internal(&[TabKind::Settings]);
+    }
+
+    pub fn add_extension_folder(&mut self, parent: Option<isize>) {
+        let Some(folder) = dialogs::pick_folder(parent, self.language.extensions_dialog_folder())
+        else {
+            return;
+        };
+        let message = {
+            let Some(tab) = self.tabs.get(self.active) else {
+                return;
+            };
+            match extensions::install_folder(&tab.webview.webview(), &folder) {
+                Ok(info) => (false, self.language.extension_installed(&info.name)),
+                Err(error) => (true, self.language.extension_install_error(&error)),
+            }
+        };
+        self.extension_message(message.0, message.1);
+    }
+
+    pub fn add_extension_crx(&mut self, parent: Option<isize>) {
+        let Some(file) = dialogs::pick_file(
+            parent,
+            self.language.extensions_dialog_crx(),
+            self.language.extensions_dialog_crx_filter(),
+            "*.crx;*.zip",
+        ) else {
+            return;
+        };
+        let message = {
+            let Some(tab) = self.tabs.get(self.active) else {
+                return;
+            };
+            match extensions::install_crx(&tab.webview.webview(), &file) {
+                Ok(info) => (false, self.language.extension_installed(&info.name)),
+                Err(error) => (true, self.language.extension_install_error(&error)),
+            }
+        };
+        self.extension_message(message.0, message.1);
+    }
+
+    pub fn toggle_extension(&mut self, id: &str, enabled: bool) {
+        self.settings_tab = SettingsTab::Extensions;
+        let result = match self.tabs.get(self.active) {
+            Some(tab) => extensions::set_enabled(&tab.webview.webview(), id, enabled),
+            None => return,
+        };
+        match result {
+            Ok(()) => {
+                self.extension_notice = None;
+                self.reload_internal(&[TabKind::Settings]);
+            }
+            Err(error) => {
+                let message = self.language.extensions_error(&error);
+                self.extension_message(true, message);
+            }
+        }
+    }
+
+    pub fn remove_extension(&mut self, id: &str) {
+        self.settings_tab = SettingsTab::Extensions;
+        let result = match self.tabs.get(self.active) {
+            Some(tab) => extensions::remove(&tab.webview.webview(), id),
+            None => return,
+        };
+        match result {
+            Ok(()) => {
+                let message = self.language.extension_removed().to_string();
+                self.extension_message(false, message);
+            }
+            Err(error) => {
+                let message = self.language.extensions_error(&error);
+                self.extension_message(true, message);
+            }
+        }
+    }
+
     pub fn mark_local_loaded(&mut self, id: u64) {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             // A web tab first loads an empty document before its real URL;
@@ -896,15 +1306,58 @@ impl Browser {
     }
 
     pub fn mark_navigation(&mut self, id: u64, url: &str) {
+        let language = self.language;
         if is_start_url(url) {
+            // Going back (or forward) to a local page: restore the tab state so
+            // the address bar and the loading indicator clear instead of
+            // keeping the last web URL.
+            let mut needs_start_html = false;
+            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                if tab.kind == TabKind::Web {
+                    let origin = tab.local_origin.take();
+                    let restored = match origin {
+                        Some(TabKind::History) => TabKind::History,
+                        Some(TabKind::Downloads) => TabKind::Downloads,
+                        Some(TabKind::Settings) => TabKind::Settings,
+                        _ => TabKind::Start,
+                    };
+                    // A tab opened directly with a URL starts from an empty
+                    // document, not from the start page.
+                    needs_start_html = origin.is_none() && restored == TabKind::Start;
+                    tab.kind = restored;
+                    tab.url.clear();
+                    tab.loading = false;
+                    tab.title = match restored {
+                        TabKind::Start => language.new_tab().to_string(),
+                        other => other
+                            .internal()
+                            .map(|page| page.title(language).to_string())
+                            .unwrap_or_default(),
+                    };
+                } else {
+                    tab.loading = false;
+                }
+            }
+            if needs_start_html {
+                let html = self.html_for_kind(TabKind::Start);
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    let _ = tab.webview.load_html(&html);
+                }
+            }
             return;
         }
-        let language = self.language;
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            let was_internal = tab.kind.is_internal();
+            if was_internal {
+                tab.local_origin = Some(tab.kind);
+            }
             let changed_url = tab.url != url;
-            let fresh = tab.kind.is_internal() || tab.title.trim().is_empty() || changed_url;
+            let fresh = was_internal || tab.title.trim().is_empty() || changed_url;
             tab.kind = TabKind::Web;
             tab.url = url.to_string();
+            if changed_url {
+                tab.loading = true;
+            }
             if fresh {
                 tab.title = host_title(url, language);
             }

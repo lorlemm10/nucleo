@@ -1,5 +1,41 @@
+use crate::base64;
+use crate::config;
 use crate::engines::EngineId;
 use crate::i18n::Language;
+
+/// Preset solid colors offered by the start page background panel.
+const BG_COLORS: [&str; 10] = [
+    "#0f172a", "#1e293b", "#172554", "#3b0764", "#500724", "#7c2d12", "#064e3b", "#155e75",
+    "#111827", "#0a0a0a",
+];
+
+fn background_mime(name: &str) -> Option<&'static str> {
+    let extension = name.rsplit('.').next()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
+    }
+}
+
+/// Read a background photo from Núcleo's data folder and return it as a data
+/// URL content pair (MIME type and Base64 bytes).
+pub fn load_background_image(name: &str) -> Option<(String, String)> {
+    let mime = background_mime(name)?;
+    let path = config::data_file("backgrounds")?.join(name);
+    let metadata = std::fs::metadata(&path).ok()?;
+    if metadata.len() > 25 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some((mime.to_string(), base64::encode(&bytes)))
+}
 
 fn engine_icon_svg(engine: EngineId) -> &'static str {
     match engine {
@@ -101,6 +137,12 @@ const TEMPLATE: &str = r#"<!doctype html>
     overflow-y: auto;
     -webkit-font-smoothing: antialiased;
   }
+  body.custom-color::before { opacity: .5; }
+  body.custom-photo::before {
+    background: linear-gradient(180deg, rgba(5, 8, 14, .48), rgba(5, 8, 14, .74)) !important;
+  }
+  body.custom-photo::after { opacity: .3; }
+  %%EXTRA_CSS%%
   body::before {
     content: "";
     position: fixed; inset: 0; z-index: 0;
@@ -127,7 +169,51 @@ const TEMPLATE: &str = r#"<!doctype html>
     display: flex; flex-direction: column;
   }
   .top { display:flex; align-items:center; justify-content:space-between; }
+  .topActions { display:flex; align-items:center; gap: 10px; }
   .brand { display:flex; align-items:center; gap:11px; }
+  .gear {
+    width: 34px; height: 34px; border-radius: 10px; border: 1px solid rgba(255,255,255,.10);
+    background: rgba(14,19,29,.62); color: #b3bfd1; display: grid; place-items: center;
+    cursor: pointer; transition: color .16s ease, border-color .16s ease, background .16s ease, transform .16s ease;
+  }
+  .gear:hover { color: #fff; border-color: rgba(var(--accent-rgb), .6); background: rgba(20,27,40,.9); transform: rotate(22deg); }
+  .gear:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .bgPanel {
+    position: fixed; top: 64px; right: 24px; z-index: 20; width: 292px;
+    padding: 16px; border-radius: 16px;
+    background: rgba(10, 14, 21, .97); border: 1px solid rgba(255,255,255,.10);
+    box-shadow: 0 22px 60px rgba(0,0,0,.55);
+    backdrop-filter: blur(16px);
+    display: none;
+  }
+  .bgPanel.open { display: block; }
+  .bgPanel h3 { margin: 0 0 12px; font-size: 14px; font-weight: 650; display: flex; align-items: center; justify-content: space-between; }
+  .bgPanel h3 button { width: 26px; height: 26px; border: 0; border-radius: 8px; background: transparent; color: #8a98ad; cursor: pointer; display: grid; place-items: center; }
+  .bgPanel h3 button:hover { background: rgba(255,255,255,.08); color: #fff; }
+  .bgLabel { margin: 12px 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: #7c8aa0; }
+  .swatches { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+  .swatch { width: 100%; aspect-ratio: 1; border-radius: 10px; cursor: pointer; border: 2px solid rgba(255,255,255,.14); padding: 0; transition: transform .12s ease, border-color .12s ease; }
+  .swatch:hover { transform: scale(1.07); border-color: rgba(255,255,255,.5); }
+  .swatch.active { border-color: #fff; box-shadow: 0 0 0 2px rgba(var(--accent-rgb), .55); }
+  .bgCustom { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .bgCustom input[type=color] { width: 40px; height: 32px; padding: 0; border: 1px solid #2a3447; border-radius: 8px; background: transparent; cursor: pointer; }
+  .bgCustom span { font-size: 12.5px; color: #9ba8bc; }
+  .bgRow { display: flex; gap: 8px; margin-top: 10px; }
+  .bgBtn {
+    flex: 1; height: 38px; border-radius: 10px; cursor: pointer;
+    border: 1px solid #2a3447; background: rgba(18, 24, 36, .85); color: #dbe4f0;
+    font: inherit; font-size: 12.5px; font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    transition: border-color .15s ease, background .15s ease, color .15s ease;
+  }
+  .bgBtn:hover { border-color: rgba(var(--accent-rgb), .6); background: rgba(26, 34, 50, .95); color: #fff; }
+  .bgBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 30;
+    padding: 10px 16px; border-radius: 12px; background: rgba(20, 27, 40, .96);
+    border: 1px solid rgba(233, 101, 59, .45); color: #ffe1d6; font-size: 13px;
+    box-shadow: 0 16px 40px rgba(0,0,0,.5);
+  }
   .mark {
     width: 34px; height: 34px; border-radius: 10px;
     display:grid; place-items:center;
@@ -291,12 +377,41 @@ const TEMPLATE: &str = r#"<!doctype html>
   };
 </script>
 </head>
-<body>
+<body class="%%BODY_CLASS%%">
+%%TOAST%%
 <main class="wrap">
   <header class="top">
     <div class="brand"><div class="mark">N</div><div class="brandname">Núcleo</div></div>
-    <div class="badge">Rust · WebView2</div>
+    <div class="topActions">
+      <div class="badge">Rust · WebView2</div>
+      <button type="button" class="gear" id="bgGear" aria-label="%%BG_GEAR%%" title="%%BG_GEAR%%">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.35a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9.1a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03Z"/></svg>
+      </button>
+    </div>
   </header>
+
+  <aside class="bgPanel" id="bgPanel" role="dialog" aria-label="%%BG_TITLE%%">
+    <h3>%%BG_TITLE%%
+      <button type="button" id="bgClose" aria-label="%%BG_CLOSE%%" title="%%BG_CLOSE%%">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </h3>
+    <div class="bgLabel">%%BG_COLORS%%</div>
+    <div class="swatches">%%SWATCHES%%</div>
+    <div class="bgCustom">
+      <input type="color" id="bgCustomColor" value="%%BG_CUSTOM_VALUE%%" aria-label="%%BG_CUSTOM%%">
+      <span>%%BG_CUSTOM%%</span>
+    </div>
+    <div class="bgRow">
+      <button type="button" class="bgBtn" id="bgPhoto">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m4 17 5-5 4 4 2.5-2.5L20 17"/></svg>
+        %%BG_PHOTO%%
+      </button>
+    </div>
+    <div class="bgRow">
+      <button type="button" class="bgBtn" id="bgReset">%%BG_RESET%%</button>
+    </div>
+  </aside>
 
   <section class="hero">
     <p class="eyebrow">%%EYEBROW%%</p>
@@ -344,6 +459,38 @@ const TEMPLATE: &str = r#"<!doctype html>
     name: "%%ENGINE_NAME%%",
     provider: "%%ENGINE_PROVIDER%%"
   };
+  const bgPanel = document.getElementById("bgPanel");
+  const bgGear = document.getElementById("bgGear");
+  if (bgPanel && bgGear) {
+    bgGear.addEventListener("click", (event) => {
+      event.stopPropagation();
+      bgPanel.classList.toggle("open");
+    });
+    bgPanel.addEventListener("click", (event) => event.stopPropagation());
+    document.addEventListener("click", () => bgPanel.classList.remove("open"));
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape") bgPanel.classList.remove("open"); });
+    const bgClose = document.getElementById("bgClose");
+    if (bgClose) bgClose.addEventListener("click", () => bgPanel.classList.remove("open"));
+    document.querySelectorAll(".swatch").forEach((swatch) => {
+      swatch.addEventListener("click", () => {
+        try { window.__nucleoIpc("bg-color:" + swatch.dataset.color); } catch (_) {}
+      });
+    });
+    const customColor = document.getElementById("bgCustomColor");
+    if (customColor) customColor.addEventListener("change", () => {
+      try { window.__nucleoIpc("bg-color:" + customColor.value); } catch (_) {}
+    });
+    const bgPhoto = document.getElementById("bgPhoto");
+    if (bgPhoto) bgPhoto.addEventListener("click", () => {
+      try { window.__nucleoIpc("bg-photo"); } catch (_) {}
+    });
+    const bgReset = document.getElementById("bgReset");
+    if (bgReset) bgReset.addEventListener("click", () => {
+      try { window.__nucleoIpc("bg-reset"); } catch (_) {}
+    });
+  }
+  const toast = document.getElementById("bgToast");
+  if (toast) setTimeout(() => toast.remove(), 5200);
   const form = document.getElementById("search");
   const input = document.getElementById("q");
   form.addEventListener("submit", (event) => {
@@ -370,13 +517,61 @@ const TEMPLATE: &str = r#"<!doctype html>
 
 /// Local, zero-network start page. It is generated in Rust and embedded with
 /// `WebViewBuilder::with_html`, so a new tab paints immediately even offline.
-pub fn start_page_html(engine: EngineId, language: Language) -> String {
+pub fn start_page_html(
+    engine: EngineId,
+    language: Language,
+    background: &str,
+    notice: Option<&str>,
+) -> String {
     let (r, g, b) = engine.accent_rgb();
     let tor_icon = engine_icon_svg(EngineId::Tor).replace("width=\"16\" height=\"16\"", "width=\"19\" height=\"19\"");
     let chrono_icon = engine_icon_svg(EngineId::Chrononium).replace("width=\"16\" height=\"16\"", "width=\"19\" height=\"19\"");
     let large_icon = engine_icon_svg(engine).replace("width=\"16\" height=\"16\"", "width=\"20\" height=\"20\"");
 
+    let mut body_class = String::new();
+    let mut extra_css = String::new();
+    let mut custom_value = "#0f172a".to_string();
+    if let Some(color) = background.strip_prefix("color:") {
+        body_class = "custom-color".to_string();
+        extra_css = format!("body {{ background: {color} !important; }}");
+        custom_value = color.to_string();
+    } else if let Some(name) = background.strip_prefix("image:") {
+        if let Some((mime, encoded)) = load_background_image(name) {
+            body_class = "custom-photo".to_string();
+            extra_css = format!(
+                "body {{ background-color: #080b11 !important; background-image: url(data:{mime};base64,{encoded}) !important; background-size: cover !important; background-position: center center !important; background-repeat: no-repeat !important; background-attachment: fixed !important; }}"
+            );
+        }
+    }
+    let mut swatches = String::new();
+    for color in BG_COLORS {
+        let active = background == format!("color:{color}");
+        swatches.push_str(&format!(
+            "<button type=\"button\" class=\"swatch{}\" data-color=\"{color}\" style=\"background:{color}\" aria-label=\"{color}\" title=\"{color}\"></button>",
+            if active { " active" } else { "" }
+        ));
+    }
+    let toast = match notice {
+        Some(message) if !message.trim().is_empty() => format!(
+            "<div class=\"toast\" id=\"bgToast\" role=\"status\">{}</div>",
+            escape_html(message)
+        ),
+        _ => String::new(),
+    };
+
     TEMPLATE
+        .replace("%%EXTRA_CSS%%", &extra_css)
+        .replace("%%BODY_CLASS%%", &body_class)
+        .replace("%%TOAST%%", &toast)
+        .replace("%%BG_GEAR%%", &escape_html(language.start_gear()))
+        .replace("%%BG_TITLE%%", &escape_html(language.start_bg_title()))
+        .replace("%%BG_CLOSE%%", &escape_html(language.start_bg_close()))
+        .replace("%%BG_COLORS%%", &escape_html(language.start_bg_colors()))
+        .replace("%%BG_CUSTOM%%", &escape_html(language.start_bg_custom()))
+        .replace("%%BG_CUSTOM_VALUE%%", &custom_value)
+        .replace("%%BG_PHOTO%%", &escape_html(language.start_bg_photo()))
+        .replace("%%BG_RESET%%", &escape_html(language.start_bg_reset()))
+        .replace("%%SWATCHES%%", &swatches)
         .replace("%%LANG%%", language.html_lang())
         .replace("%%TITLE%%", &escape_html(language.new_tab()))
         .replace("%%ACCENT%%", engine.accent_hex())
@@ -426,13 +621,32 @@ mod tests {
 
     #[test]
     fn start_page_uses_selected_language() {
-        let english = start_page_html(EngineId::Tor, Language::En);
+        let english = start_page_html(EngineId::Tor, Language::En, "", None);
         assert!(english.contains("Arrive first."));
         assert!(english.contains("Most used apps"));
         assert!(english.contains("https://www.youtube.com/"));
         assert!(!english.contains("Llega antes."));
-        let spanish = start_page_html(EngineId::Chrononium, Language::Es);
+        let spanish = start_page_html(EngineId::Chrononium, Language::Es, "", None);
         assert!(spanish.contains("Llega antes."));
         assert!(spanish.contains("Apps más usadas"));
+    }
+
+    #[test]
+    fn start_page_has_background_gear_and_applies_colors() {
+        let plain = start_page_html(EngineId::Tor, Language::En, "", None);
+        assert!(plain.contains("id=\"bgGear\""));
+        assert!(plain.contains("id=\"bgPanel\""));
+        assert!(plain.contains("bg-photo"));
+        let color = start_page_html(EngineId::Tor, Language::Es, "color:#123abc", Some("Aviso"));
+        assert!(color.contains("custom-color"));
+        assert!(color.contains("background: #123abc !important"));
+        assert!(color.contains("class=\"swatch active\" data-color=\"#123abc\"") == false);
+        assert!(color.contains("class=\"toast\""));
+        assert!(color.contains("Aviso"));
+        assert!(color.contains("Elegir foto…"));
+        // A missing image falls back to the default look without breaking.
+        let missing = start_page_html(EngineId::Tor, Language::En, "image:does-not-exist.png", None);
+        assert!(!missing.contains("<body class=\"custom-photo\""));
+        assert!(!missing.contains("url(data:image/"));
     }
 }

@@ -6,7 +6,7 @@
 //! that are served from first-party domains. No external program is needed.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use url::Url;
@@ -229,6 +229,51 @@ pub fn youtube_script() -> &'static str {
   } catch (_) {}
 })();
 "##
+}
+
+/// All scripts injected at document start when the ad blocker is enabled.
+pub fn adblock_script() -> String {
+    format!("{}\n{}", cosmetic_script(), youtube_script())
+}
+
+/// Register the ad blocker script on a WebView2 instance and return its script
+/// id, so it can be removed again when the user turns the blocker off.
+#[cfg(target_os = "windows")]
+pub fn add_document_script(webview: &wry::WebView, script: &str) -> Result<String, String> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler;
+    use windows::core::HSTRING;
+    use wry::WebViewExtWindows;
+
+    let raw = webview.webview();
+    let script = HSTRING::from(script);
+    let id = Rc::new(RefCell::new(String::new()));
+    let id_in_callback = id.clone();
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            raw.AddScriptToExecuteOnDocumentCreated(&script, &handler)
+                .map_err(Into::into)
+        }),
+        Box::new(move |status, script_id| {
+            status?;
+            *id_in_callback.borrow_mut() = script_id;
+            Ok(())
+        }),
+    )
+    .map_err(|error| error.to_string())?;
+    let result = id.borrow().clone();
+    Ok(result)
+}
+
+/// Remove a script registered with [`add_document_script`].
+#[cfg(target_os = "windows")]
+pub fn remove_document_script(webview: &wry::WebView, id: &str) {
+    use windows::core::HSTRING;
+    use wry::WebViewExtWindows;
+
+    let raw = webview.webview();
+    let _ = unsafe { raw.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id)) };
 }
 
 /// Well-known ad, tracking and analytics domains. Matching is done on the host
@@ -491,7 +536,11 @@ pub fn should_block_url(raw_url: &str) -> bool {
 /// Attach the native blocker to a WebView2 instance. Every blocked request
 /// increments `blocked`, which the menu shows as a live counter.
 #[cfg(target_os = "windows")]
-pub fn attach(webview: &wry::WebView, blocked: Arc<AtomicU64>) -> Result<(), String> {
+pub fn attach(
+    webview: &wry::WebView,
+    blocked: Arc<AtomicU64>,
+    enabled: Arc<AtomicBool>,
+) -> Result<(), String> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
         ICoreWebView2_2, ICoreWebView2_22,
@@ -532,7 +581,7 @@ pub fn attach(webview: &wry::WebView, blocked: Arc<AtomicU64>) -> Result<(), Str
                 let mut uri = PWSTR::null();
                 request.Uri(&mut uri)?;
                 let uri = take_pwstr(uri);
-                if !should_block_url(&uri) {
+                if !enabled.load(Ordering::Relaxed) || !should_block_url(&uri) {
                     return Ok(());
                 }
                 blocked.fetch_add(1, Ordering::Relaxed);
@@ -605,6 +654,14 @@ mod tests {
         assert!(COSMETIC_CSS.contains("ytd-promoted-sparkles-web-renderer"));
         assert!(script.contains("nucleo-adblock-style"));
         assert!(script.contains("adsbygoogle"));
+    }
+
+    #[test]
+    fn adblock_script_combines_cosmetic_and_youtube_scripts() {
+        let script = adblock_script();
+        assert!(script.contains("nucleo-adblock-style"));
+        assert!(script.contains("ytInitialPlayerResponse"));
+        assert!(script.contains("yt-mealbar-promo-renderer"));
     }
 
     #[test]

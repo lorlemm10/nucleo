@@ -94,16 +94,32 @@ impl Language {
     }
 
     /// Status shown in the menu footer, for example "On · 12 blocked".
-    pub fn adblock_status(self, count: u64) -> String {
+    pub fn adblock_status(self, enabled: bool, count: u64) -> String {
         match self {
-            Language::En => format!("On · {count} blocked"),
-            Language::Es => {
-                if count == 1 {
-                    "Activado · 1 bloqueado".to_string()
+            Language::En => {
+                if enabled {
+                    format!("On · {count} blocked")
                 } else {
-                    format!("Activado · {count} bloqueados")
+                    format!("Off · {count} blocked")
                 }
             }
+            Language::Es => {
+                let state = if enabled { "Activado" } else { "Desactivado" };
+                if count == 1 {
+                    format!("{state} · 1 bloqueado")
+                } else {
+                    format!("{state} · {count} bloqueados")
+                }
+            }
+        }
+    }
+
+    pub fn adblock_toggle_hint(self, enabled: bool) -> &'static str {
+        match (self, enabled) {
+            (Language::En, true) => "Ad blocker on. Click to turn it off.",
+            (Language::En, false) => "Ad blocker off. Click to turn it on.",
+            (Language::Es, true) => "Bloqueador activado. Haz clic para desactivarlo.",
+            (Language::Es, false) => "Bloqueador desactivado. Haz clic para activarlo.",
         }
     }
 
@@ -446,6 +462,326 @@ impl Language {
             Language::Es => "Reinicia Núcleo para aplicar este cambio.",
         }
     }
+
+    pub fn settings_tab_general(self) -> &'static str {
+        match self {
+            Language::En => "General",
+            Language::Es => "General",
+        }
+    }
+
+    pub fn settings_tab_sync(self) -> &'static str {
+        match self {
+            Language::En => "Sync data",
+            Language::Es => "Sincronizar datos",
+        }
+    }
+
+    pub fn settings_tab_extensions(self) -> &'static str {
+        match self {
+            Language::En => "Extensions",
+            Language::Es => "Extensiones",
+        }
+    }
+
+    pub fn settings_adblock(self) -> &'static str {
+        match self {
+            Language::En => "Ad blocker",
+            Language::Es => "Bloqueador de anuncios",
+        }
+    }
+
+    pub fn settings_adblock_desc(self) -> &'static str {
+        match self {
+            Language::En => "Hide ads and trackers. You can also turn it on or off from the shield button next to the menu.",
+            Language::Es => "Oculta anuncios y rastreadores. También puedes activarlo o desactivarlo con el botón de escudo junto al menú.",
+        }
+    }
+
+    // ── Sync page ────────────────────────────────────────────────────────────
+    pub fn sync_desc(self) -> &'static str {
+        match self {
+            Language::En => "Import history and open sessions (cookies) from Chrome, Edge, Brave and Firefox.",
+            Language::Es => "Importa el historial y las sesiones abiertas (cookies) de Chrome, Edge, Brave y Firefox.",
+        }
+    }
+
+    pub fn sync_note(self) -> &'static str {
+        match self {
+            Language::En => "Núcleo reads a copy of each browser's data, so you can keep those browsers open. Cookies with the newest Chrome protection cannot be read and are skipped.",
+            Language::Es => "Núcleo lee una copia de los datos de cada navegador, así que puedes mantenerlos abiertos. Las cookies con la protección más nueva de Chrome no se pueden leer y se omiten.",
+        }
+    }
+
+    pub fn sync_cookies_note(self) -> &'static str {
+        match self {
+            Language::En => "Cookies apply after you reload open pages.",
+            Language::Es => "Las cookies se aplican después de recargar las páginas abiertas.",
+        }
+    }
+
+    pub fn sync_profiles(self, count: usize) -> String {
+        match self {
+            Language::En => {
+                if count == 1 {
+                    "1 profile found".to_string()
+                } else {
+                    format!("{count} profiles found")
+                }
+            }
+            Language::Es => {
+                if count == 1 {
+                    "1 perfil encontrado".to_string()
+                } else {
+                    format!("{count} perfiles encontrados")
+                }
+            }
+        }
+    }
+
+    pub fn sync_not_found(self) -> &'static str {
+        match self {
+            Language::En => "Not found",
+            Language::Es => "No encontrado",
+        }
+    }
+
+    pub fn sync_button(self) -> &'static str {
+        match self {
+            Language::En => "Sync",
+            Language::Es => "Sincronizar",
+        }
+    }
+
+    pub fn sync_button_all(self) -> &'static str {
+        match self {
+            Language::En => "Sync all",
+            Language::Es => "Sincronizar todo",
+        }
+    }
+
+    pub fn sync_none(self) -> &'static str {
+        match self {
+            Language::En => "No browser data was found on this PC.",
+            Language::Es => "No se encontraron datos de navegadores en este PC.",
+        }
+    }
+
+    pub fn sync_result(self, browser: &str, history: usize, cookies: usize, skipped: usize) -> String {
+        match self {
+            Language::En => format!(
+                "Synced {browser}: +{history} history, {cookies} cookies, {skipped} skipped (protected or unreadable)."
+            ),
+            Language::Es => format!(
+                "Sincronizado {browser}: +{history} historial, {cookies} cookies, {skipped} omitidas (protegidas o ilegibles)."
+            ),
+        }
+    }
+
+    pub fn sync_failed(self, browser: &str, error: &str) -> String {
+        match self {
+            Language::En => format!("Could not sync {browser}: {error}"),
+            Language::Es => format!("No se pudo sincronizar {browser}: {error}"),
+        }
+    }
+
+    // ── Extensions page ──────────────────────────────────────────────────────
+    pub fn extensions_desc(self) -> &'static str {
+        match self {
+            Language::En => "Install Chrome extensions from an unpacked folder or a .crx file, and enable, disable or remove them.",
+            Language::Es => "Instala extensiones de Chrome desde una carpeta descomprimida o un archivo .crx, y actívalas, desactívalas o quítalas.",
+        }
+    }
+
+    pub fn extensions_note(self) -> &'static str {
+        match self {
+            Language::En => "Toolbar buttons are not shown. Content scripts and background features work.",
+            Language::Es => "Los botones de la barra no se muestran. Los scripts de contenido y las funciones de fondo sí funcionan.",
+        }
+    }
+
+    pub fn extensions_empty(self) -> &'static str {
+        match self {
+            Language::En => "No extensions installed.",
+            Language::Es => "No hay extensiones instaladas.",
+        }
+    }
+
+    pub fn extensions_add_folder(self) -> &'static str {
+        match self {
+            Language::En => "Add folder…",
+            Language::Es => "Añadir carpeta…",
+        }
+    }
+
+    pub fn extensions_add_crx(self) -> &'static str {
+        match self {
+            Language::En => "Install .crx…",
+            Language::Es => "Instalar .crx…",
+        }
+    }
+
+    pub fn extensions_enabled(self) -> &'static str {
+        match self {
+            Language::En => "Enabled",
+            Language::Es => "Activada",
+        }
+    }
+
+    pub fn extensions_disabled(self) -> &'static str {
+        match self {
+            Language::En => "Disabled",
+            Language::Es => "Desactivada",
+        }
+    }
+
+    pub fn extensions_remove(self) -> &'static str {
+        match self {
+            Language::En => "Remove",
+            Language::Es => "Quitar",
+        }
+    }
+
+    pub fn extensions_toggle_aria(self, name: &str) -> String {
+        match self {
+            Language::En => format!("Enable {name}"),
+            Language::Es => format!("Activar {name}"),
+        }
+    }
+
+    pub fn extension_installed(self, name: &str) -> String {
+        match self {
+            Language::En => format!("Extension installed: {name}"),
+            Language::Es => format!("Extensión instalada: {name}"),
+        }
+    }
+
+    pub fn extension_removed(self) -> &'static str {
+        match self {
+            Language::En => "Extension removed.",
+            Language::Es => "Extensión quitada.",
+        }
+    }
+
+    pub fn extensions_error(self, error: &str) -> String {
+        match self {
+            Language::En => format!("Could not update extensions: {error}"),
+            Language::Es => format!("No se pudieron actualizar las extensiones: {error}"),
+        }
+    }
+
+    pub fn extension_install_error(self, error: &str) -> String {
+        match self {
+            Language::En => format!("Could not install the extension: {error}"),
+            Language::Es => format!("No se pudo instalar la extensión: {error}"),
+        }
+    }
+
+    pub fn extensions_dialog_folder(self) -> &'static str {
+        match self {
+            Language::En => "Choose an unpacked extension folder",
+            Language::Es => "Elige una carpeta de extensión descomprimida",
+        }
+    }
+
+    pub fn extensions_dialog_crx(self) -> &'static str {
+        match self {
+            Language::En => "Choose a .crx file",
+            Language::Es => "Elige un archivo .crx",
+        }
+    }
+
+    pub fn extensions_dialog_crx_filter(self) -> &'static str {
+        match self {
+            Language::En => "Chrome extension",
+            Language::Es => "Extensión de Chrome",
+        }
+    }
+
+    // ── Start page background ────────────────────────────────────────────────
+    pub fn start_gear(self) -> &'static str {
+        match self {
+            Language::En => "Change background",
+            Language::Es => "Cambiar fondo",
+        }
+    }
+
+    pub fn start_bg_title(self) -> &'static str {
+        match self {
+            Language::En => "Background",
+            Language::Es => "Fondo",
+        }
+    }
+
+    pub fn start_bg_colors(self) -> &'static str {
+        match self {
+            Language::En => "Solid colors",
+            Language::Es => "Colores sólidos",
+        }
+    }
+
+    pub fn start_bg_custom(self) -> &'static str {
+        match self {
+            Language::En => "Custom color",
+            Language::Es => "Color personalizado",
+        }
+    }
+
+    pub fn start_bg_photo(self) -> &'static str {
+        match self {
+            Language::En => "Choose photo…",
+            Language::Es => "Elegir foto…",
+        }
+    }
+
+    pub fn start_bg_reset(self) -> &'static str {
+        match self {
+            Language::En => "Default background",
+            Language::Es => "Fondo predeterminado",
+        }
+    }
+
+    pub fn start_bg_close(self) -> &'static str {
+        match self {
+            Language::En => "Close",
+            Language::Es => "Cerrar",
+        }
+    }
+
+    pub fn background_dialog_title(self) -> &'static str {
+        match self {
+            Language::En => "Choose a background photo",
+            Language::Es => "Elige una foto de fondo",
+        }
+    }
+
+    pub fn background_dialog_filter(self) -> &'static str {
+        match self {
+            Language::En => "Images",
+            Language::Es => "Imágenes",
+        }
+    }
+
+    pub fn background_bad_type(self) -> &'static str {
+        match self {
+            Language::En => "Choose a PNG, JPG, WebP, GIF or BMP image.",
+            Language::Es => "Elige una imagen PNG, JPG, WebP, GIF o BMP.",
+        }
+    }
+
+    pub fn background_too_large(self) -> &'static str {
+        match self {
+            Language::En => "The image is too large (maximum 25 MB).",
+            Language::Es => "La imagen es demasiado grande (máximo 25 MB).",
+        }
+    }
+
+    pub fn background_read_error(self) -> &'static str {
+        match self {
+            Language::En => "Could not read the image.",
+            Language::Es => "No se pudo leer la imagen.",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -465,9 +801,11 @@ mod tests {
 
     #[test]
     fn adblock_status_pluralizes_spanish() {
-        assert_eq!(Language::En.adblock_status(1), "On · 1 blocked");
-        assert_eq!(Language::En.adblock_status(12), "On · 12 blocked");
-        assert_eq!(Language::Es.adblock_status(1), "Activado · 1 bloqueado");
-        assert_eq!(Language::Es.adblock_status(12), "Activado · 12 bloqueados");
+        assert_eq!(Language::En.adblock_status(true, 1), "On · 1 blocked");
+        assert_eq!(Language::En.adblock_status(true, 12), "On · 12 blocked");
+        assert_eq!(Language::En.adblock_status(false, 12), "Off · 12 blocked");
+        assert_eq!(Language::Es.adblock_status(true, 1), "Activado · 1 bloqueado");
+        assert_eq!(Language::Es.adblock_status(true, 12), "Activado · 12 bloqueados");
+        assert_eq!(Language::Es.adblock_status(false, 12), "Desactivado · 12 bloqueados");
     }
 }
