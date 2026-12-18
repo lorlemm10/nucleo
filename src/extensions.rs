@@ -402,6 +402,47 @@ fn add_unpacked(raw: &ICoreWebView2, folder: &Path) -> Result<ExtensionInfo, Str
     Ok(info)
 }
 
+/// A downloaded and unpacked extension ready to be registered with WebView2.
+/// Preparing it (download + extract) can run off the UI thread; registering
+/// it with WebView2 happens on the UI thread in [`add_prepared`].
+#[derive(Clone, Debug)]
+pub struct PreparedExtension {
+    pub folder: PathBuf,
+    pub name: String,
+    pub version: String,
+    pub options_page: Option<String>,
+    pub popup: Option<String>,
+}
+
+/// Register a prepared extension folder with WebView2 and remember where it
+/// lives so it can be cleaned up on removal.
+pub fn add_prepared(raw: &ICoreWebView2, prepared: &PreparedExtension) -> Result<ExtensionInfo, String> {
+    match add_unpacked(raw, &prepared.folder) {
+        Ok(mut info) => {
+            set_registered_folder(&info.id, &prepared.folder);
+            if info.name.trim().is_empty() || info.name == info.id {
+                if !prepared.name.trim().is_empty() {
+                    info.name = prepared.name.clone();
+                }
+            }
+            if info.version.trim().is_empty() {
+                info.version = prepared.version.clone();
+            }
+            if info.options_page.is_none() {
+                info.options_page = prepared.options_page.clone();
+            }
+            if info.popup.is_none() {
+                info.popup = prepared.popup.clone();
+            }
+            Ok(info)
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&prepared.folder);
+            Err(error)
+        }
+    }
+}
+
 /// Copy a user-picked extension folder into Núcleo's data folder, install it
 /// and remember where it lives so it can be cleaned up on removal.
 pub fn install_folder(raw: &ICoreWebView2, source: &Path) -> Result<ExtensionInfo, String> {
@@ -671,6 +712,8 @@ fn unpack_crx(bytes: &[u8], stem: &str) -> Result<PathBuf, String> {
             return Err(format!("Could not start the extractor: {error}"));
         }
     }
+    // Some packages wrap everything in one top-level folder. Move its files
+    // up so the registered folder is the one that holds manifest.json.
     let mut manifest_folder = destination.clone();
     if !manifest_folder.join("manifest.json").is_file() {
         if let Ok(entries) = std::fs::read_dir(&destination) {
@@ -688,7 +731,18 @@ fn unpack_crx(bytes: &[u8], stem: &str) -> Result<PathBuf, String> {
         let _ = std::fs::remove_dir_all(&destination);
         return Err(INVALID_MANIFEST.to_string());
     }
-    inject_manifest_key(&manifest_folder, bytes);
+    if manifest_folder != destination {
+        if let Ok(entries) = std::fs::read_dir(&manifest_folder) {
+            for entry in entries.flatten() {
+                let target = destination.join(entry.file_name());
+                if !target.exists() {
+                    let _ = std::fs::rename(entry.path(), target);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&manifest_folder);
+    }
+    inject_manifest_key(&destination, bytes);
     Ok(destination)
 }
 
@@ -707,53 +761,29 @@ pub fn install_crx(raw: &ICoreWebView2, crx: &Path) -> Result<ExtensionInfo, Str
     install_crx_bytes(raw, &bytes, &stem)
 }
 
-/// Install a CRX/ZIP package from memory (store downloads and test files).
-pub fn install_crx_bytes(raw: &ICoreWebView2, bytes: &[u8], stem: &str) -> Result<ExtensionInfo, String> {
+/// Download, strip the CRX header and unpack a package without touching
+/// WebView2. Safe to run on a background thread.
+pub fn prepare_crx_bytes(bytes: &[u8], stem: &str) -> Result<PreparedExtension, String> {
     if bytes.len() > 50 * 1024 * 1024 {
         return Err("The extension is too large (maximum 50 MB).".to_string());
     }
-    let destination = unpack_crx(bytes, stem)?;
-    let mut manifest_folder = destination.clone();
-    if !manifest_folder.join("manifest.json").is_file() {
-        if let Ok(entries) = std::fs::read_dir(&destination) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() && path.join("manifest.json").is_file() {
-                    manifest_folder = path;
-                    break;
-                }
-            }
-        }
-    }
-    // Some packages wrap everything in one top-level folder. Move its files
-    // up so the registered folder is the one that holds manifest.json.
-    if manifest_folder != destination {
-        if let Ok(entries) = std::fs::read_dir(&manifest_folder) {
-            for entry in entries.flatten() {
-                let target = destination.join(entry.file_name());
-                if !target.exists() {
-                    let _ = std::fs::rename(entry.path(), target);
-                }
-            }
-        }
-        let _ = std::fs::remove_dir_all(&manifest_folder);
-        manifest_folder = destination.clone();
-    }
-    match add_unpacked(raw, &manifest_folder) {
-        Ok(mut info) => {
-            set_registered_folder(&info.id, &destination);
-            if info.name.trim().is_empty() || info.name == info.id {
-                if let Ok(manifest) = std::fs::read_to_string(manifest_folder.join("manifest.json")) {
-                    info.name = manifest_display_name(&manifest_folder, &manifest);
-                }
-            }
-            Ok(info)
-        }
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&destination);
-            Err(error)
-        }
-    }
+    let folder = unpack_crx(bytes, stem)?;
+    let manifest = std::fs::read_to_string(folder.join("manifest.json")).unwrap_or_default();
+    let (version, options_page, popup) = manifest_metadata(&folder, &manifest);
+    let name = manifest_display_name(&folder, &manifest);
+    Ok(PreparedExtension {
+        folder,
+        name,
+        version,
+        options_page,
+        popup,
+    })
+}
+
+/// Install a CRX/ZIP package from memory (test files and local installs).
+pub fn install_crx_bytes(raw: &ICoreWebView2, bytes: &[u8], stem: &str) -> Result<ExtensionInfo, String> {
+    let prepared = prepare_crx_bytes(bytes, stem)?;
+    add_prepared(raw, &prepared)
 }
 
 // ── Chrome Web Store and Edge Add-ons ───────────────────────────────────────
@@ -807,9 +837,10 @@ pub fn store_crx_url(store: Store, id: &str) -> String {
     }
 }
 
-/// Download and install an extension straight from its store page: no folder
-/// and no `.crx` file from the user are needed.
-pub fn install_from_store(raw: &ICoreWebView2, store: Store, id: &str) -> Result<ExtensionInfo, String> {
+/// Download and unpack an extension straight from its store: no folder and no
+/// `.crx` file from the user are needed. This is pure network + disk work and
+/// runs on a background thread so the window stays responsive.
+pub fn prepare_store_crx(store: Store, id: &str) -> Result<PreparedExtension, String> {
     if !config::valid_extension_id(id) {
         return Err("The extension id is not valid.".to_string());
     }
@@ -821,7 +852,7 @@ pub fn install_from_store(raw: &ICoreWebView2, store: Store, id: &str) -> Result
     if bytes.is_empty() {
         return Err("The store returned an empty file.".to_string());
     }
-    install_crx_bytes(raw, &bytes, id)
+    prepare_crx_bytes(&bytes, id)
 }
 
 /// Script injected into every web page. On Chrome Web Store and Edge Add-ons
@@ -962,9 +993,12 @@ const STORE_DOM_SCRIPT: &str = r#"(function () {
     function refresh() {
       try { hidePromo(); markButtons(); } catch (_) {}
     }
-    document.addEventListener('click', function (event) {
-      var id = storeId();
-      if (!id) return;
+    var installRe = /^(add to chrome|add to edge|a\u00f1adir a chrome|agregar a chrome|a\u00f1adir a edge|agregar a edge|get|obtener)$/i;
+    var removeRe = /^(remove from chrome|remove from edge|quitar de chrome|quitar de edge|eliminar de chrome|eliminar de edge)$/i;
+    // Find the store button under an event. The store opens its own tabs or
+    // dialogs from window-level listeners, so interception happens in the
+    // window capture phase before the page sees the event.
+    function storeAction(event) {
       var path = event.composedPath ? event.composedPath() : [event.target];
       for (var i = 0; i < path.length; i++) {
         var el = path[i];
@@ -972,16 +1006,42 @@ const STORE_DOM_SCRIPT: &str = r#"(function () {
         var tag = el.tagName.toLowerCase();
         if (tag !== 'button' && tag !== 'a' && el.getAttribute('role') !== 'button') continue;
         var label = textOf(el);
-        if (/^(add to chrome|add to edge|a\u00f1adir a chrome|agregar a chrome|a\u00f1adir a edge|agregar a edge|get|obtener)$/i.test(label)) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          event.stopPropagation();
-          toast(INSTALLING, false);
-          try { window.ipc.postMessage('store-install:' + id); } catch (_) {}
-          return;
-        }
+        if (installRe.test(label)) return 'install';
+        if (removeRe.test(label)) return 'remove';
       }
-    }, true);
+      return '';
+    }
+    function blockEvent(event) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.stopPropagation();
+    }
+    function onPointerDown(event) {
+      if (!storeId() || !storeAction(event)) return;
+      // Do not preventDefault here: it would cancel the click that triggers
+      // the install. Only stop the page's own pointer handlers.
+      event.stopImmediatePropagation();
+      event.stopPropagation();
+    }
+    function onMouseDown(event) {
+      if (storeId() && storeAction(event)) blockEvent(event);
+    }
+    function onClick(event) {
+      var id = storeId();
+      if (!id) return;
+      var action = storeAction(event);
+      if (!action) return;
+      blockEvent(event);
+      if (action === 'install') {
+        toast(INSTALLING, false);
+        try { window.ipc.postMessage('store-install:' + id); } catch (_) {}
+      } else {
+        try { window.ipc.postMessage('store-remove:' + id); } catch (_) {}
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('click', onClick, true);
     var scheduled = false;
     function schedule() {
       if (scheduled) return;
@@ -1000,6 +1060,131 @@ const STORE_DOM_SCRIPT: &str = r#"(function () {
     }
     if (document.documentElement) start();
     else document.addEventListener('DOMContentLoaded', start, { once: true });
+  } catch (_) {}
+})();"#;
+
+/// Sets the active tab URL and title a popup sees through `chrome.tabs.query`.
+pub fn popup_tab_bridge_script(active_url: &str, active_title: &str) -> String {
+    format!(
+        "(function(){{try{{window.__NUCLEO_ACTIVE_TAB__={{url:{},title:{}}};}}catch(_){{}}}})();",
+        crate::pages::json_string(active_url),
+        crate::pages::json_string(active_title)
+    )
+}
+
+/// Script injected into the extension action panel. It reports the page size
+/// so the panel wraps the extension content, forwards Escape and reports when
+/// the panel loses focus (which closes it, like in Chrome or Brave).
+pub const EXT_POPUP_SCRIPT: &str = r#"(function () {
+  try {
+    function send(message) { try { window.ipc.postMessage(message); } catch (_) {} }
+    window.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        send('extpopup:close');
+      }
+    }, true);
+    // A popup page may close itself (for example after opening a tab). Tell
+    // N\u00facleo so the panel closes and can be opened again later. Without
+    // this the page destroys its WebView2 container and the next open fails.
+    try {
+      window.close = function () { send('extpopup:close'); };
+    } catch (_) {}
+    // WebView2 treats every WebView as its own window, so a popup asking
+    // chrome.tabs.query({active:true,currentWindow:true}) only sees itself.
+    // Answer with the real active browser tab (matched against the URL and
+    // title N\u00facleo passes in) so extensions like Monica can reach their
+    // content script in the page.
+    try {
+      if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
+        var originalQuery = chrome.tabs.query.bind(chrome.tabs);
+        var pageTabs = function (all) {
+          return (all || []).filter(function (tab) {
+            if (!tab || !tab.url) return false;
+            var url = String(tab.url);
+            if (url.indexOf('chrome-extension://') === 0) return false;
+            if (url.indexOf('chrome://') === 0 || url.indexOf('edge://') === 0 || url.indexOf('about:') === 0) return false;
+            return true;
+          });
+        };
+        var pickActive = function (tabs) {
+          var info = window.__NUCLEO_ACTIVE_TAB__ || {};
+          var want = String(info.url || '').replace(/#.*$/, '');
+          if (want) {
+            for (var i = 0; i < tabs.length; i++) {
+              if (String(tabs[i].url || '').replace(/#.*$/, '') === want) return tabs[i];
+            }
+          }
+          if (info.title) {
+            for (var j = 0; j < tabs.length; j++) {
+              if (tabs[j].title === info.title) return tabs[j];
+            }
+          }
+          for (var k = 0; k < tabs.length; k++) {
+            if (/^https?:/i.test(String(tabs[k].url || ''))) return tabs[k];
+          }
+          return tabs[0] || null;
+        };
+        chrome.tabs.query = function (queryInfo, callback) {
+          queryInfo = queryInfo || {};
+          var currentWindow = queryInfo.currentWindow === true || queryInfo.lastFocusedWindow === true;
+          if (!currentWindow || (queryInfo.active !== undefined && queryInfo.active !== true)) {
+            return originalQuery(queryInfo, callback);
+          }
+          var promise = new Promise(function (resolve) {
+            try {
+              originalQuery({}, function (all) {
+                try {
+                  var tabs = pageTabs(all);
+                  var result = tabs;
+                  if (queryInfo.active === true) {
+                    var tab = pickActive(tabs);
+                    result = tab ? [tab] : [];
+                  }
+                  resolve(result);
+                } catch (_) { resolve([]); }
+              });
+            } catch (_) { resolve([]); }
+          });
+          if (typeof callback === 'function') {
+            promise.then(function (result) { try { callback(result); } catch (_) {} });
+            return;
+          }
+          return promise;
+        };
+      }
+    } catch (_) {}
+    window.addEventListener('blur', function () { send('extpopup:blur'); });
+    var lastSize = '';
+    function report() {
+      try {
+        var de = document.documentElement;
+        var body = document.body;
+        if (!de || !body) return;
+        var rect = body.getBoundingClientRect();
+        var w = Math.ceil(Math.max(rect.width, body.scrollWidth));
+        var h = Math.ceil(Math.max(rect.height, body.scrollHeight));
+        if (w < 1 || h < 1) return;
+        w = Math.min(800, w);
+        h = Math.min(640, h);
+        var key = w + 'x' + h;
+        if (key !== lastSize) {
+          lastSize = key;
+          send('extpopup:size:' + w + ':' + h);
+        }
+      } catch (_) {}
+    }
+    window.addEventListener('load', function () {
+      report();
+      setTimeout(report, 120);
+      setTimeout(report, 400);
+      setTimeout(report, 1000);
+    });
+    try { new ResizeObserver(report).observe(document.documentElement); } catch (_) {}
+    setTimeout(report, 200);
+    setTimeout(report, 700);
+    send('extpopup:ready');
   } catch (_) {}
 })();"#;
 

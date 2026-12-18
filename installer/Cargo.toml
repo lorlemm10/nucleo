@@ -1,6 +1,6 @@
 [package]
 name = "nucleo-setup"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 description = "Núcleo installer for Windows"
 license = "MIT"

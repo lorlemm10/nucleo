@@ -12,11 +12,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Nucleo"
       VALUE "FileDescription", "Nucleo - web browser"
-      VALUE "FileVersion", "0.6.0"
+      VALUE "FileVersion", "0.7.0"
       VALUE "InternalName", "nucleo"
       VALUE "OriginalFilename", "nucleo.exe"
       VALUE "ProductName", "Nucleo"
-      VALUE "ProductVersion", "0.6.0"
+      VALUE "ProductVersion", "0.7.0"
     END
   END
   BLOCK "VarFileInfo"

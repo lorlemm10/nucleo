@@ -1335,6 +1335,64 @@ impl Language {
             Language::Es => "Instalando extensión en Núcleo…",
         }
     }
+
+    pub fn extensions_installed(self) -> &'static str {
+        match self {
+            Language::En => "Installed",
+            Language::Es => "Instalada",
+        }
+    }
+
+    pub fn extensions_installing(self) -> &'static str {
+        match self {
+            Language::En => "Installing…",
+            Language::Es => "Instalando…",
+        }
+    }
+
+    pub fn extensions_close(self) -> &'static str {
+        match self {
+            Language::En => "Close",
+            Language::Es => "Cerrar",
+        }
+    }
+
+    /// Title of the custom uninstall confirmation; `{name}` is replaced by the
+    /// extension name in the page script.
+    pub fn extensions_confirm_title_template(self) -> &'static str {
+        match self {
+            Language::En => "Uninstall {name}?",
+            Language::Es => "¿Desinstalar {name}?",
+        }
+    }
+
+    pub fn extensions_confirm_text(self) -> &'static str {
+        match self {
+            Language::En => "This extension and its local data will be removed from Núcleo. This cannot be undone.",
+            Language::Es => "Esta extensión y sus datos locales se eliminarán de Núcleo. Esta acción no se puede deshacer.",
+        }
+    }
+
+    pub fn extensions_confirm_yes(self) -> &'static str {
+        match self {
+            Language::En => "Uninstall",
+            Language::Es => "Desinstalar",
+        }
+    }
+
+    pub fn extensions_confirm_no(self) -> &'static str {
+        match self {
+            Language::En => "Cancel",
+            Language::Es => "Cancelar",
+        }
+    }
+
+    pub fn extension_already_installed(self, name: &str) -> String {
+        match self {
+            Language::En => format!("{name} is already installed."),
+            Language::Es => format!("{name} ya está instalada."),
+        }
+    }
 }
 
 #[cfg(test)]

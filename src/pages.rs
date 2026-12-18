@@ -311,6 +311,19 @@ const BASE_CSS: &str = r#"
   .vaultPass { font-family: Consolas, monospace; font-size: 11.5px; color: #9fb0c8; }
   .vaultActions { display: flex; gap: 6px; flex: 0 0 auto; }
   .sectionTitle { margin: 18px 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #7f8ea6; }
+  .confirmBack {
+    position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center;
+    padding: 20px; background: rgba(4, 7, 12, .68); backdrop-filter: blur(2px);
+  }
+  .confirmBack.hidden { display: none; }
+  .confirmCard {
+    width: min(420px, 100%); padding: 22px 22px 18px; border-radius: 16px;
+    background: #101620; border: 1px solid #2a3446; box-shadow: 0 24px 60px rgba(0, 0, 0, .55);
+  }
+  .confirmTitle { margin: 0; font-size: 18px; font-weight: 700; color: #f2f5fa; line-height: 1.3; overflow-wrap: anywhere; }
+  .confirmText { margin: 10px 0 0; font-size: 13.5px; line-height: 1.55; color: #9aa6b8; }
+  .confirmActions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+  .confirmActions .btn { height: 36px; padding: 0 14px; border-radius: 10px; }
   @media (max-width: 680px) {
     .page { padding: 20px 18px 44px; }
     h1 { font-size: 28px; }
@@ -1117,7 +1130,7 @@ pub fn settings_html(data: &SettingsData) -> String {
           </div>
           <div class="extActions">
             {switch}
-            <button type="button" class="btn small danger" data-ext-remove="{id}">{remove}</button>
+            <button type="button" class="btn small danger" data-ext-remove="{id}" data-ext-name="{ext_name}">{remove}</button>
           </div>
         </div>"#,
                 name = escape_html(&display_name),
@@ -1130,6 +1143,7 @@ pub fn settings_html(data: &SettingsData) -> String {
                     &format!(" data-ext=\"{}\"", escape_html(&extension.id)),
                 ),
                 remove = escape_html(language.extensions_remove()),
+                ext_name = escape_html(&extension.name),
             ));
         }
         ext_list.push_str("</div>");
@@ -1144,6 +1158,16 @@ pub fn settings_html(data: &SettingsData) -> String {
     </div>
     {ext_list}
     <p class="note">{note}</p>
+    <div class="confirmBack hidden" id="extRemoveConfirm" role="dialog" aria-modal="true" aria-labelledby="extRemoveTitle" data-title-template="{confirm_title}">
+      <div class="confirmCard">
+        <h2 class="confirmTitle" id="extRemoveTitle"></h2>
+        <p class="confirmText">{confirm_text}</p>
+        <div class="confirmActions">
+          <button type="button" class="btn" id="extRemoveCancel">{confirm_no}</button>
+          <button type="button" class="btn danger" id="extRemoveYes">{confirm_yes}</button>
+        </div>
+      </div>
+    </div>
   </div>
 "#,
         hidden = if data.tab == SettingsTab::Extensions { "" } else { " hidden" },
@@ -1152,6 +1176,10 @@ pub fn settings_html(data: &SettingsData) -> String {
         add_crx = escape_html(language.extensions_add_crx()),
         ext_list = ext_list,
         note = escape_html(language.extensions_note()),
+        confirm_title = escape_html(language.extensions_confirm_title_template()),
+        confirm_text = escape_html(language.extensions_confirm_text()),
+        confirm_no = escape_html(language.extensions_confirm_no()),
+        confirm_yes = escape_html(language.extensions_confirm_yes()),
     );
 
     let vault = &data.vault;
@@ -1324,11 +1352,45 @@ pub fn settings_html(data: &SettingsData) -> String {
       try { window.__nucleoIpc('ext-toggle:' + control.dataset.ext + ':' + (next ? 'on' : 'off')); } catch (_) {}
     });
   });
+  const extRemoveDialog = document.getElementById('extRemoveConfirm');
+  const extRemoveTitle = document.getElementById('extRemoveTitle');
+  const extRemoveYes = document.getElementById('extRemoveYes');
+  const extRemoveCancel = document.getElementById('extRemoveCancel');
+  let pendingExtRemove = null;
+  function closeExtRemoveConfirm() {
+    pendingExtRemove = null;
+    if (extRemoveDialog) extRemoveDialog.classList.add('hidden');
+  }
   document.querySelectorAll('[data-ext-remove]').forEach((button) => {
     button.addEventListener('click', () => {
-      try { window.__nucleoIpc('ext-remove:' + button.dataset.extRemove); } catch (_) {}
+      if (!extRemoveDialog) {
+        try { window.__nucleoIpc('ext-remove:' + button.dataset.extRemove); } catch (_) {}
+        return;
+      }
+      pendingExtRemove = button.dataset.extRemove;
+      const template = extRemoveDialog.dataset.titleTemplate || '{name}';
+      const name = button.dataset.extName || '';
+      if (extRemoveTitle) extRemoveTitle.textContent = template.replace('{name}', name);
+      extRemoveDialog.classList.remove('hidden');
+      if (extRemoveCancel) extRemoveCancel.focus();
     });
   });
+  if (extRemoveCancel) extRemoveCancel.addEventListener('click', closeExtRemoveConfirm);
+  if (extRemoveYes) extRemoveYes.addEventListener('click', () => {
+    if (!pendingExtRemove) return;
+    const id = pendingExtRemove;
+    closeExtRemoveConfirm();
+    try { window.__nucleoIpc('ext-remove:' + id); } catch (_) {}
+  });
+  if (extRemoveDialog) extRemoveDialog.addEventListener('click', (event) => {
+    if (event.target === extRemoveDialog) closeExtRemoveConfirm();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && extRemoveDialog && !extRemoveDialog.classList.contains('hidden')) {
+      event.stopPropagation();
+      closeExtRemoveConfirm();
+    }
+  }, true);
   const extAddFolder = document.getElementById('extAddFolder');
   if (extAddFolder) extAddFolder.addEventListener('click', () => {
     try { window.__nucleoIpc('ext-add-folder'); } catch (_) {}

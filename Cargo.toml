@@ -1,6 +1,6 @@
 [package]
 name = "nucleo"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 description = "Núcleo: a lightweight browser written in Rust with native ad blocking (including YouTube), history, downloads, app shortcuts, hardware acceleration control and Tor and Chrononium search engines"
 license = "MIT"
@@ -19,6 +19,7 @@ windows = { version = "0.62", features = [
     "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

@@ -15,6 +15,7 @@ mod history;
 mod http;
 mod i18n;
 mod json;
+mod overlay;
 mod pages;
 mod searches;
 mod sqlite;
@@ -253,10 +254,37 @@ impl App {
             None => BASE_CHROME_HEIGHT,
         };
         let side_panel = self.ui.side_panel_width();
+        // Floating menus (suggestions, extensions popup) and the extension
+        // action panel live in their own WebView layer above the page.
+        let overlay_spec = match self.browser.as_ref() {
+            Some(browser) => self.ui.overlay_spec(browser),
+            None => None,
+        };
+        if self.ui.extension_popup.is_some() {
+            if let Some(browser) = self.browser.as_mut() {
+                if browser.extension_popup_closed() {
+                    self.ui.extension_popup = None;
+                }
+            }
+        }
+        let mut popup_desired = match (self.ui.extension_popup.as_deref(), self.browser.as_ref()) {
+            (Some(id), Some(browser)) => browser
+                .extension_popup_url(id)
+                .map(|url| (id.to_string(), url)),
+            _ => None,
+        };
+        if self.ui.extension_popup.is_some() && popup_desired.is_none() {
+            // The extension no longer exists (or has no action popup).
+            self.ui.extension_popup = None;
+            popup_desired = None;
+        }
         if let (Some(gl_window), Some(browser)) =
             (self.gl_window.as_ref(), self.browser.as_mut())
         {
-            browser.sync_layout(gl_window.window(), ui_height, side_panel);
+            let window = gl_window.window();
+            browser.sync_layout(window, ui_height, side_panel);
+            browser.sync_menu_overlay(window, overlay_spec);
+            browser.sync_extension_popup(window, popup_desired);
         }
     }
 
@@ -387,52 +415,18 @@ impl App {
                 }
                 UiAction::RefreshExtensions => browser.refresh_extensions(),
                 UiAction::RefreshAccount => browser.refresh_google_account(),
-                UiAction::PinExtension { id, pinned } => {
-                    if browser.pin_extension(&id, pinned) {
-                        config::save(&browser.config());
-                    }
-                }
-                UiAction::RemoveExtension { id } => {
-                    let keep_extensions = ui.extensions_open;
-                    browser.remove_extension(&id);
-                    config::save(&browser.config());
-                    ui.sync_to_active(browser);
-                    ui.extensions_open = keep_extensions;
-                    browser.update_history_flags();
-                }
-                UiAction::InstallStore { store, id } => {
-                    browser.install_store_extension(store, &id);
-                }
-                UiAction::OpenExtensionsSettings => {
-                    ui.close_overlays();
-                    browser.set_settings_tab(SettingsTab::Extensions);
-                    browser.refresh_extensions();
-                    if let Some(index) = browser
-                        .tabs
-                        .iter()
-                        .position(|tab| tab.kind == TabKind::Settings)
-                    {
-                        browser.select_tab(index);
-                        browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
-                        browser.reload_internal(&[TabKind::Settings]);
-                        ui.sync_to_active(browser);
-                        browser.update_history_flags();
-                        browser.focus_active();
-                    } else {
-                        browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
-                        match browser.create_tab(window, NewTabContent::Internal(InternalPage::Settings), proxy, true) {
-                            Ok(_) => {
-                                ui.sync_to_active(browser);
-                                browser.update_history_flags();
-                                browser.focus_active();
-                                browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
-                            }
-                            Err(error) => eprintln!("{error}"),
-                        }
-                    }
-                }
                 UiAction::OpenExtension { id, popup_only } => {
-                    if let Some(url) = browser.extension_url(&id, popup_only) {
+                    let popup_url = if popup_only {
+                        browser.extension_popup_url(&id)
+                    } else {
+                        None
+                    };
+                    if let Some(_url) = popup_url {
+                        // Show the extension's own action popup in the small
+                        // anchored panel, like Chrome and Brave do.
+                        ui.close_overlays();
+                        ui.extension_popup = Some(id.clone());
+                    } else if let Some(url) = browser.extension_url(&id, popup_only) {
                         ui.close_overlays();
                         browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
                         match browser.create_tab(window, NewTabContent::Url(url), proxy, true) {
@@ -559,6 +553,7 @@ impl App {
                 if is_web_url(&url) {
                     if let Some(gl_window) = gl_window.as_ref() {
                         let window = gl_window.window();
+                        ui.extension_popup = None;
                         match browser.create_tab(window, NewTabContent::Url(url), proxy, true) {
                             Ok(_) => {
                                 ui.sync_to_active(browser);
@@ -752,6 +747,34 @@ impl App {
             BrowserEvent::StoreInstall { id } => {
                 browser.store_install_from_page(&id);
             }
+            BrowserEvent::StoreRemove { id } => {
+                // "Remove from Chrome/Edge" on a store page opens Núcleo's own
+                // uninstall confirmation in the extensions popup.
+                if let Some(candidate) = browser.store_candidate() {
+                    if candidate.id.eq_ignore_ascii_case(id.trim())
+                        && browser
+                            .extensions_snapshot()
+                            .iter()
+                            .any(|ext| ext.id == candidate.id)
+                    {
+                        ui.editing = false;
+                        ui.omnibox = browser.active_display_url();
+                        ui.focus_request = false;
+                        ui.select_all = false;
+                        ui.menu_open = false;
+                        ui.account_open = false;
+                        ui.extension_popup = None;
+                        ui.extensions_open = true;
+                        ui.ext_confirm = Some(candidate.id);
+                        browser.refresh_extensions();
+                        browser.focus_parent_active();
+                    }
+                }
+            }
+            BrowserEvent::StoreInstallReady { id, result } => {
+                browser.finish_store_install(&id, result);
+            }
+            BrowserEvent::Overlay(_) | BrowserEvent::ExtPopup { .. } => {}
             BrowserEvent::ExtensionAddFolder => {
                 let parent = gl_window.as_ref().and_then(|window| hwnd_of(window.window()));
                 browser.add_extension_folder(parent);
@@ -839,6 +862,241 @@ impl App {
             }
         }
     }
+
+    // ── Floating overlay layer events (suggestions and extensions popup) ──────
+
+    fn handle_overlay_event(&mut self, message: String) {
+        let Some(body) = message.strip_prefix("overlay:") else {
+            return;
+        };
+        if body == "ready" {
+            if let Some(browser) = self.browser.as_mut() {
+                browser.mark_overlay_ready();
+            }
+            return;
+        }
+        if let Some(height) = body.strip_prefix("height:") {
+            if let (Some(browser), Ok(height)) = (self.browser.as_mut(), height.parse::<f32>()) {
+                browser.set_overlay_height(height);
+            }
+            return;
+        }
+        if let Some(index) = body.strip_prefix("hover:").and_then(|value| value.parse::<usize>().ok()) {
+            if let Some(browser) = self.browser.as_ref() {
+                self.ui.set_suggest_hover(browser, index);
+            }
+            return;
+        }
+        if let Some(index) = body.strip_prefix("pick:").and_then(|value| value.parse::<usize>().ok()) {
+            let target = match self.browser.as_ref() {
+                Some(browser) => self.ui.pick_suggestion(browser, index),
+                None => None,
+            };
+            if let Some(target) = target {
+                self.apply_actions(vec![UiAction::Navigate(target)]);
+            }
+            return;
+        }
+        if body == "escape" {
+            if self.ui.extensions_open {
+                if self.ui.ext_confirm.is_some() {
+                    self.ui.ext_confirm = None;
+                } else {
+                    self.ui.extensions_open = false;
+                    self.ui.ext_confirm = None;
+                    if let Some(browser) = self.browser.as_ref() {
+                        browser.focus_active();
+                    }
+                }
+            } else {
+                self.ui.close_overlays();
+            }
+            if let Some(browser) = self.browser.as_ref() {
+                browser.focus_active();
+            }
+            return;
+        }
+        if body == "ext-close" {
+            self.ui.extensions_open = false;
+            self.ui.ext_confirm = None;
+            if let Some(browser) = self.browser.as_ref() {
+                browser.focus_active();
+            }
+            return;
+        }
+        if body == "ext-manage" {
+            self.open_extensions_settings();
+            return;
+        }
+        if body == "ext-remove-cancel" {
+            self.ui.ext_confirm = None;
+            return;
+        }
+        if let Some(id) = body.strip_prefix("ext-remove-confirm:") {
+            self.confirm_remove_extension(id);
+            return;
+        }
+        if let Some(id) = body.strip_prefix("ext-remove:") {
+            self.ui.ext_confirm = Some(id.to_string());
+            return;
+        }
+        if let Some(id) = body.strip_prefix("ext-open:") {
+            self.open_extension_action(id);
+            return;
+        }
+        if let Some(id) = body.strip_prefix("ext-config:") {
+            self.apply_actions(vec![UiAction::OpenExtension {
+                id: id.to_string(),
+                popup_only: false,
+            }]);
+            return;
+        }
+        if let Some(value) = body.strip_prefix("ext-pin:") {
+            if let Some((id, flag)) = value.rsplit_once(':') {
+                if let Some(browser) = self.browser.as_mut() {
+                    if browser.pin_extension(id, flag == "1") {
+                        config::save(&browser.config());
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(id) = body.strip_prefix("ext-install:") {
+            let Some(candidate) = self.browser.as_ref().and_then(|browser| browser.store_candidate())
+            else {
+                return;
+            };
+            if candidate.id.eq_ignore_ascii_case(id.trim()) {
+                if let Some(browser) = self.browser.as_mut() {
+                    browser.start_store_install(candidate.store, &candidate.id);
+                }
+            }
+        }
+    }
+
+    /// The extension action panel reported its size, Escape or focus loss.
+    fn handle_ext_popup_message(&mut self, message: String) {
+        let Some(browser) = self.browser.as_mut() else {
+            return;
+        };
+        if let Some(size) = message.strip_prefix("extpopup:size:") {
+            if let Some((width, height)) = size.split_once(':') {
+                if let (Ok(width), Ok(height)) = (width.parse::<f32>(), height.parse::<f32>()) {
+                    browser.set_ext_popup_size(width, height);
+                }
+            }
+        } else if message == "extpopup:close" {
+            self.ui.extension_popup = None;
+            browser.hide_extension_popup();
+            browser.focus_active();
+        } else if message == "extpopup:blur" && self.ui.extension_popup.is_some() {
+            self.ui.extension_popup = None;
+            browser.hide_extension_popup();
+        }
+    }
+
+    /// Open the extension's action popup in the anchored panel, or fall back
+    /// to opening its options page in a tab.
+    fn open_extension_action(&mut self, id: &str) {
+        let has_popup = self
+            .browser
+            .as_ref()
+            .and_then(|browser| browser.extension_popup_url(id))
+            .is_some();
+        if has_popup {
+            self.ui.extensions_open = false;
+            self.ui.ext_confirm = None;
+            self.ui.menu_open = false;
+            self.ui.account_open = false;
+            self.ui.editing = false;
+            self.ui.omnibox = self
+                .browser
+                .as_ref()
+                .map(|browser| browser.active_display_url())
+                .unwrap_or_default();
+            self.ui.focus_request = false;
+            self.ui.select_all = false;
+            self.ui.extension_popup = Some(id.to_string());
+        } else {
+            self.apply_actions(vec![UiAction::OpenExtension {
+                id: id.to_string(),
+                popup_only: false,
+            }]);
+        }
+    }
+
+    fn open_extensions_settings(&mut self) {
+        let proxy = self.proxy.clone();
+        let Some(gl_window) = self.gl_window.as_ref() else {
+            return;
+        };
+        let window = gl_window.window();
+        let Some(browser) = self.browser.as_mut() else {
+            return;
+        };
+        self.ui.close_overlays();
+        browser.set_settings_tab(SettingsTab::Extensions);
+        browser.refresh_extensions();
+        if let Some(index) = browser
+            .tabs
+            .iter()
+            .position(|tab| tab.kind == TabKind::Settings)
+        {
+            browser.select_tab(index);
+            browser.sync_layout(window, self.ui.chrome_height(browser), self.ui.side_panel_width());
+            browser.reload_internal(&[TabKind::Settings]);
+            self.ui.sync_to_active(browser);
+            browser.update_history_flags();
+            browser.focus_active();
+        } else {
+            browser.sync_layout(window, self.ui.chrome_height(browser), self.ui.side_panel_width());
+            match browser.create_tab(
+                window,
+                NewTabContent::Internal(InternalPage::Settings),
+                &proxy,
+                true,
+            ) {
+                Ok(_) => {
+                    self.ui.sync_to_active(browser);
+                    browser.update_history_flags();
+                    browser.focus_active();
+                    browser.sync_layout(
+                        window,
+                        self.ui.chrome_height(browser),
+                        self.ui.side_panel_width(),
+                    );
+                }
+                Err(error) => eprintln!("{error}"),
+            }
+        }
+    }
+
+    /// Uninstall an extension after the user confirmed it. The extensions
+    /// popup stays open so the updated list and notice are visible.
+    fn confirm_remove_extension(&mut self, id: &str) {
+        let Some(gl_window) = self.gl_window.as_ref() else {
+            return;
+        };
+        let window = gl_window.window();
+        let Some(browser) = self.browser.as_mut() else {
+            return;
+        };
+        let keep_open = self.ui.extensions_open;
+        self.ui.ext_confirm = None;
+        browser.remove_extension(id);
+        config::save(&browser.config());
+        self.ui.sync_to_active(browser);
+        self.ui.extensions_open = keep_open;
+        browser.update_history_flags();
+        if browser
+            .store_candidate()
+            .map(|candidate| candidate.id == id)
+            .unwrap_or(false)
+        {
+            browser.reload_active();
+        }
+        browser.sync_layout(window, self.ui.chrome_height(browser), self.ui.side_panel_width());
+    }
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -919,13 +1177,23 @@ impl ApplicationHandler<UserEvent> for App {
                     gl_window.window().request_redraw();
                 }
             }
-            WindowEvent::Focused(false) => {
-                // Leaving the window closes the address-bar suggestions.
-                if let Some(browser) = self.browser.as_ref() {
-                    self.ui.on_blur_from_page(browser);
-                }
-                if let Some(gl_window) = self.gl_window.as_ref() {
-                    gl_window.window().request_redraw();
+            WindowEvent::Focused(focused) => {
+                if !*focused {
+                    // Moving focus to one of our own WebViews (a page, a floating
+                    // menu or an extension panel) is not leaving the window.
+                    let inside = self
+                        .gl_window
+                        .as_ref()
+                        .map(|gl_window| crate::browser::focus_inside_window(gl_window.window()))
+                        .unwrap_or(false);
+                    if !inside {
+                        if let Some(browser) = self.browser.as_ref() {
+                            self.ui.on_blur_from_page(browser);
+                        }
+                        if let Some(gl_window) = self.gl_window.as_ref() {
+                            gl_window.window().request_redraw();
+                        }
+                    }
                 }
             }
             _ => {}
@@ -956,7 +1224,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Browser(event) => {
-                self.handle_browser_event(event);
+                match event {
+                    BrowserEvent::Overlay(message) => self.handle_overlay_event(message),
+                    BrowserEvent::ExtPopup { message } => self.handle_ext_popup_message(message),
+                    other => self.handle_browser_event(other),
+                }
                 if let Some(gl_window) = self.gl_window.as_ref() {
                     gl_window.window().request_redraw();
                 }

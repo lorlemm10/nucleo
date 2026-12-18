@@ -5,9 +5,9 @@
 ![Rust](https://img.shields.io/badge/Rust-2024-orange?logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Version](https://img.shields.io/badge/version-0.6.0-blue)
+![Version](https://img.shields.io/badge/version-0.7.0-blue)
 
-[⬇️ Download installer](../../releases/latest/download/Nucleo-Setup.exe) · [⬇️ Download portable ZIP](../../releases/latest/download/Nucleo-0.6.0-win64.zip) · [All releases](../../releases/latest)
+[⬇️ Download installer](../../releases/latest/download/Nucleo-Setup.exe) · [⬇️ Download portable ZIP](../../releases/latest/download/Nucleo-0.7.0-win64.zip) · [All releases](../../releases/latest)
 
 ![Núcleo start page](docs/screenshots/start-page.png)
 
@@ -18,9 +18,9 @@ Núcleo is a web browser for 64-bit Windows 10 and 11. The interface, tabs, addr
 - **Fast and light:** small executable (about 6 MB), no Electron or Node. The interface is drawn with OpenGL (egui + glow) and only repaints when something changes. Hidden tabs are suspended to release memory.
 - **Native ad blocker with a switch:** built into the browser, with no external programs. It blocks requests to ad and tracker hosts, removes YouTube ads (in-video ads and sponsored cards), hides common ad slots and shows how many requests were blocked this session in the menu. The shield button next to the menu turns it on or off (on by default, remembered).
 - **Full data import:** **Settings → Sync data** imports bookmarks, history, previous searches, cookies, passwords and personal data (autofill values and addresses) from Google Chrome, Edge, Brave and Firefox, so your visited pages, sessions and logins carry over. It also has **Import passwords (.csv)** for the Chromium CSV format and **Import sessions (.json)** for cookies exported as JSON (Cookie-Editor). Imported passwords and personal data are stored encrypted with Windows DPAPI, labelled by type (password, email, phone, address…) with page name, URL and source, and offered on matching sites through a **Fill with Núcleo** button.
-- **Address-bar suggestions:** click or type in the address bar to see a dark dropdown with matching previous searches, bookmarks and history (each with its own icon, title and URL) ranked by relevance, plus live Google suggestions. Move with ↑/↓, open with Enter or a click, close with Esc or by clicking outside.
+- **Address-bar suggestions:** click or type in the address bar to see a dark dropdown that floats over the page (the page never moves) with matching previous searches, bookmarks and history (each with its own icon, title and URL) ranked by relevance, plus live Google suggestions. Move with ↑/↓, open with Enter or a click, close with Esc or by clicking outside.
 - **Google account:** the **G** button at the top right opens a panel to sign in with Google, see when the account is linked, open your account page and sign out. Google sites stay signed in in the Núcleo profile.
-- **Extensions from the stores:** open an extension page in the Chrome Web Store or Edge Add-ons and press **Add to Chrome** on the page itself (or the Install button in the puzzle popup). Núcleo downloads and installs the extension directly, keeps its official store ID, and hides the “Switch to Chrome” banner. The small Extensions popup under the puzzle button pins, configures and uninstalls extensions, and its **Manage extensions** item opens **Settings → Extensions**. Uninstall removes the extension files and profile data.
+- **Extensions from the stores:** open an extension page in the Chrome Web Store or Edge Add-ons and press **Add to Chrome** on the page itself (or the Install button in the puzzle popup). Núcleo downloads and unpacks the extension in the background (the window stays responsive), installs it with its official store ID, reloads the store page to **Remove from Chrome**, and hides the “Switch to Chrome” banner. The Extensions popup floats over the page, pins, configures and uninstalls extensions (with a **Cancel / Uninstall** confirmation), and its **Manage extensions** item opens **Settings → Extensions**. Clicking an extension row or a pinned button opens its action panel anchored under the toolbar, like Chrome or Brave. Uninstall removes the extension files and profile data.
 - **Forced page theme:** **Settings → General → Page theme** forces every page, including Gmail and GitHub, to light or dark. Automatic follows each site.
 - **Chrome extensions:** **Settings → Extensions** also installs unpacked extensions or `.crx` / ZIP files and lets you enable, disable or remove them.
 - **Two search engines:** Tor (DuckDuckGo) and Chrononium (Google), with an inline picker that does not cover the page.
@@ -46,16 +46,15 @@ Núcleo is a web browser for 64-bit Windows 10 and 11. The interface, tabs, addr
 
 Change engines from the pill in the top bar or from the buttons on the start page.
 
-## What's new in 0.6.0
+## What's new in 0.7.0
 
-- **Full data migration:** **Settings → Sync data** now imports **bookmarks (`Bookmarks`)**, **history (`History`, copied to a temporary file)** and **previous searches (`keyword_search_terms`)** from Chrome, Edge, Brave and Firefox, and shows the real count of each imported item in the status banner.
-- **Import passwords (.csv) and sessions (.json):** new buttons in **Sync data** load the Chromium password CSV (`name,url,username,password,note`) into the vault without duplicates and inject cookies exported as JSON (Cookie-Editor) into WebView2 using `ICoreWebView2CookieManager`.
-- **Address-bar suggestions:** a Chrome-style dark dropdown under the address bar combines previous searches, bookmarks and history (with distinct icons, title and URL) and live Google suggestions (`suggestqueries.google.com`), navigable with ↑/↓, Enter/click, and closed with Esc or on blur.
-- **Clearer passwords & personal data:** each login shows a **Password** badge, page name, URL, user and source; each personal-data item says what it is (**Email**, **Phone**, **Address**, …), its value and source, and **No URL (autofill value)**.
-- **Extensions install fixed:** the store page's own **Add to Chrome** / **Get** button now installs through Núcleo (no more *Download error: Download interrupted*), the Chrome banner/promo is hidden, and installed extensions keep their **official store ID**.
-- **Small Extensions popup:** the puzzle button opens a compact floating popup under the toolbar with the store install card, compact extension rows (pin, configure, uninstall) and **Manage extensions**, which opens **Settings → Extensions**.
+- **Floating menus, no black strip:** the address-bar suggestions and the Extensions popup now draw in a transparent WebView2 overlay that floats over the page. The page is no longer pushed down or resized when a menu opens (the black band is gone), and rounded corners let the page show behind them.
+- **Fast one-click store installs:** **Add to Chrome** / **Get** downloads and unpacks in a background thread, so the window never freezes. The store page reloads to **Remove from Chrome** (even if you switched tabs or the extension opened its own onboarding tab), the Extensions popup shows **Installed** (never a stale **Install** button), and there is no need to install twice.
+- **Extension action panels:** clicking an extension row or a pinned button opens the extension's real popup in a small opaque panel anchored under the toolbar (right-aligned), sized to its content, with Esc / outside-click / focus-loss closing. Extension pages see the real active tab through a `chrome.tabs.query` bridge, so Monica's popup opens its in-page panel instead of the “You need to refresh this page” screen; Dark Reader's popup renders fully.
+- **Custom uninstall confirmation:** removing an extension from the Extensions popup, from **Settings → Extensions**, or from the store's **Remove from Chrome** button now asks **Cancel / Uninstall** first. Confirming removes files and profile data, reloads the store page and clears the installed card.
+- **Settings → Extensions** uses a matching in-page confirmation dialog; all new strings are translated to English and Spanish.
 
-See [docs/release-v0.6.0.md](docs/release-v0.6.0.md) for the full release notes.
+See [docs/release-v0.7.0.md](docs/release-v0.7.0.md) for the full release notes.
 
 ## Download and install
 
@@ -67,7 +66,7 @@ See [docs/release-v0.6.0.md](docs/release-v0.6.0.md) for the full release notes.
 
 ### Portable ZIP
 
-1. Download **[Nucleo-0.6.0-win64.zip](../../releases/latest/download/Nucleo-0.6.0-win64.zip)**.
+1. Download **[Nucleo-0.7.0-win64.zip](../../releases/latest/download/Nucleo-0.7.0-win64.zip)**.
 2. Extract it wherever you want and run `nucleo.exe`. Keep `WebView2Loader.dll` next to `nucleo.exe`.
 
 ### Requirements
@@ -233,6 +232,7 @@ The installer lives in `installer/` and is a separate crate. It embeds `dist/Nuc
 | `docs/release-v0.4.0.md` | Release notes for 0.4.0 |
 | `docs/release-v0.5.0.md` | Release notes for 0.5.0 |
 | `docs/release-v0.6.0.md` | Release notes for 0.6.0 |
+| `docs/release-v0.7.0.md` | Release notes for 0.7.0 |
 
 ## How it works
 

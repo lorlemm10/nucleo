@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="0.6.0"
+VERSION="0.7.0"
 ZIP="dist/Nucleo-${VERSION}-win64.zip"
 
 echo "==> Building Núcleo (release)"

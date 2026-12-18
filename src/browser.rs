@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use winit::event_loop::EventLoopProxy;
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{
@@ -23,6 +25,7 @@ use crate::engines::{EngineId, Target, clean_title, host_title, resolve_target};
 use crate::extensions::{self, ExtensionInfo, Store, StoreExtension};
 use crate::history::{History, HistoryEntry, is_web_url, now_unix};
 use crate::i18n::Language;
+use crate::overlay::{self, MenuOverlaySpec, OverlayKind};
 use crate::pages::{self, InternalPage, SettingsData, SettingsTab};
 use crate::searches::{SearchEntry, SearchTerms};
 use crate::start_page::start_page_html;
@@ -34,6 +37,12 @@ use crate::vault::{NewLogin, Vault};
 pub const BASE_CHROME_HEIGHT: f32 = 98.0;
 /// Height of the inline engine picker when it is open.
 pub const ENGINE_ROW_HEIGHT: f32 = 66.0;
+
+/// Default size of an extension action panel until the page reports its own.
+const EXT_POPUP_DEFAULT_WIDTH: f32 = 360.0;
+const EXT_POPUP_DEFAULT_HEIGHT: f32 = 420.0;
+/// Gap between the toolbar and a floating menu or extension panel.
+const FLOATING_TOP_GAP: f32 = 8.0;
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
@@ -123,6 +132,16 @@ pub enum BrowserEvent {
     ImportPasswordsCsv,
     ImportSessionsJson,
     StoreInstall { id: String },
+    StoreRemove { id: String },
+    /// Completed (or failed) background download and unpack of a store extension.
+    StoreInstallReady {
+        id: String,
+        result: Result<extensions::PreparedExtension, String>,
+    },
+    /// A message from the floating menu layer (suggestions or extensions popup).
+    Overlay(String),
+    /// A message from the extension action panel page.
+    ExtPopup { message: String },
     ExtensionAddFolder,
     ExtensionAddCrx,
     ExtensionToggle { id: String, enabled: bool },
@@ -189,6 +208,110 @@ impl Tab {
             self.suspended = false;
         }
         set_memory_target(&self.webview, false);
+    }
+}
+
+// ── Floating layer above the page (menus and extension panels) ───────────────
+
+/// A transparent WebView2 layer that shows the suggestions list or the
+/// extensions popup over the page without moving the page.
+struct MenuOverlay {
+    webview: WebView,
+    /// Native child window of this layer, used to raise it above newer tabs.
+    hwnd: Option<isize>,
+    ready: bool,
+    pending_payload: Option<String>,
+    last_payload: String,
+    estimate: f32,
+    reported_height: Option<f32>,
+    visible: bool,
+    shown_since: Option<Instant>,
+    last_rect: Option<Rect>,
+}
+
+/// The action panel (`popup.html`) of an extension, shown like in Chrome or
+/// Brave as a small panel anchored under the toolbar on the right.
+struct ExtensionPopup {
+    webview: WebView,
+    hwnd: Option<isize>,
+    width: f32,
+    height: f32,
+    visible: bool,
+    last_rect: Option<Rect>,
+    active_script: Option<String>,
+}
+
+fn window_hwnd(window: &Window) -> Option<isize> {
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+
+fn child_hwnds(parent: isize) -> Vec<isize> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GW_CHILD, GW_HWNDNEXT, GetWindow};
+    let mut out = Vec::new();
+    unsafe {
+        let mut current = GetWindow(HWND(parent as *mut std::ffi::c_void), GW_CHILD).ok();
+        while let Some(hwnd) = current {
+            out.push(hwnd.0 as isize);
+            current = GetWindow(hwnd, GW_HWNDNEXT).ok();
+        }
+    }
+    out
+}
+
+/// Identify the child window that a just-created WebView2 layer added to the
+/// main window, so it can be raised above tab WebViews created later.
+fn new_child_hwnd(before: &[isize], parent: isize) -> Option<isize> {
+    child_hwnds(parent)
+        .into_iter()
+        .rev()
+        .find(|hwnd| !before.contains(hwnd))
+}
+
+fn hwnd_alive(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    unsafe { IsWindow(Some(HWND(hwnd as *mut std::ffi::c_void))).as_bool() }
+}
+
+/// True when keyboard focus is on a child window of this window (a tab page,
+/// the floating menus or an extension panel), not on another application.
+pub fn focus_inside_window(window: &Window) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::IsChild;
+    let parent = match window.window_handle().map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as _),
+        _ => return false,
+    };
+    unsafe {
+        let focus = GetFocus();
+        if focus.0.is_null() {
+            return false;
+        }
+        focus == parent || IsChild(parent, focus).as_bool()
+    }
+}
+
+fn raise_hwnd(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    unsafe {
+        let _ = SetWindowPos(
+            HWND(hwnd as *mut std::ffi::c_void),
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        );
     }
 }
 
@@ -287,6 +410,18 @@ pub struct Browser {
     last_rect: Option<Rect>,
     /// Kept alive for as long as the tabs exist; owns WebView2's user data folder.
     web_context: WebContext,
+    /// Clone of the event loop proxy so background work can report back.
+    proxy: EventLoopProxy<UserEvent>,
+    /// Floating layer above the page with the suggestions or extensions menu.
+    overlay: Option<MenuOverlay>,
+    /// Extension action panel (popup.html of an extension) shown as an overlay.
+    extension_popup: Option<ExtensionPopup>,
+    /// Extension currently shown in the action panel.
+    popup_open_id: Option<String>,
+    /// Extension being downloaded and unpacked in the background.
+    pending_install: Option<String>,
+    /// Tab that was showing the store page when the background install began.
+    pending_store_tab: Option<u64>,
 }
 
 impl Browser {
@@ -328,6 +463,12 @@ impl Browser {
             right_inset: 0.0,
             last_rect: None,
             web_context: WebContext::new(Some(data_dir)),
+            proxy: proxy.clone(),
+            overlay: None,
+            extension_popup: None,
+            popup_open_id: None,
+            pending_install: None,
+            pending_store_tab: None,
         };
         browser.create_tab(window, NewTabContent::Start, &proxy, false)?;
         browser.refresh_extensions();
@@ -404,6 +545,11 @@ impl Browser {
         self.extension_notice
             .as_ref()
             .map(|(is_error, message)| (*is_error, message.as_str()))
+    }
+
+    /// Extension id that is being downloaded/unpacked right now, if any.
+    pub fn installing_extension(&self) -> Option<&str> {
+        self.pending_install.as_deref()
     }
 
     /// Extension from the Chrome Web Store or Edge Add-ons page shown in the
@@ -788,6 +934,12 @@ impl Browser {
                     // Sent by the store helper script; the browser checks that
                     // the id belongs to the store page in the active tab.
                     Some(BrowserEvent::StoreInstall {
+                        id: id.to_string(),
+                    })
+                } else if let Some(id) = message.strip_prefix("store-remove:") {
+                    // The store's own "Remove from Chrome" button opens Núcleo's
+                    // uninstall confirmation instead of Chrome's broken dialog.
+                    Some(BrowserEvent::StoreRemove {
                         id: id.to_string(),
                     })
                 } else {
@@ -1571,29 +1723,377 @@ impl Browser {
         }
     }
 
-    /// Download an extension from the Chrome Web Store or Edge Add-ons and
-    /// install it into Núcleo's profile. No folder or file is needed.
-    pub fn install_store_extension(&mut self, store: Store, id: &str) -> bool {
-        let Some(raw) = self.tabs.get(self.active).map(|tab| tab.webview.webview()) else {
-            return false;
-        };
-        match extensions::install_from_store(&raw, store, id) {
-            Ok(info) => {
-                let message = self.language.extension_installed(&info.name);
-                self.show_store_toast(&message, false);
-                self.extension_notice = Some((false, message));
-                self.refresh_extensions();
-                self.reload_internal(&[TabKind::Settings]);
-                true
-            }
+    // ── Floating menu layer and extension action panel ───────────────────────
+
+    fn hidden_layer_rect() -> Rect {
+        Rect {
+            position: LogicalPosition::new(0.0, BASE_CHROME_HEIGHT as f64 + FLOATING_TOP_GAP as f64)
+                .into(),
+            size: LogicalSize::new(1.0, 1.0).into(),
+        }
+    }
+
+    fn ensure_menu_overlay(&mut self, window: &Window) -> bool {
+        if self.overlay.is_some() {
+            return true;
+        }
+        let parent = window_hwnd(window);
+        let before = parent.map(child_hwnds).unwrap_or_default();
+        let proxy = self.proxy.clone();
+        let builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
+            .with_html(overlay::MENU_HTML)
+            .with_bounds(Self::hidden_layer_rect())
+            .with_transparent(true)
+            .with_focused(false)
+            .with_browser_extensions_enabled(true)
+            .with_user_agent(USER_AGENT)
+            .with_additional_browser_args(browser_arguments(self.hardware_acceleration))
+            .with_browser_accelerator_keys(false)
+            .with_default_context_menus(false)
+            .with_ipc_handler(move |request| {
+                let message = request.body().trim().to_string();
+                if message.starts_with("overlay:") {
+                    let _ = proxy.send_event(UserEvent::Browser(BrowserEvent::Overlay(message)));
+                }
+            });
+        let webview = match builder.build_as_child(window) {
+            Ok(webview) => webview,
             Err(error) => {
-                let message = self.language.extension_install_error(&error);
-                self.show_store_toast(&message, true);
-                self.extension_notice = Some((true, message));
-                self.reload_internal(&[TabKind::Settings]);
-                false
+                eprintln!("overlay: {error}");
+                return false;
+            }
+        };
+        let _ = webview.set_visible(false);
+        let hwnd = parent.and_then(|parent| new_child_hwnd(&before, parent));
+        self.overlay = Some(MenuOverlay {
+            webview,
+            hwnd,
+            ready: false,
+            pending_payload: None,
+            last_payload: String::new(),
+            estimate: 0.0,
+            reported_height: None,
+            visible: false,
+            shown_since: None,
+            last_rect: None,
+        });
+        true
+    }
+
+    /// The overlay shell finished loading and can receive render calls.
+    pub fn mark_overlay_ready(&mut self) {
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.ready = true;
+            overlay.shown_since = Some(Instant::now());
+            if let Some(payload) = overlay.pending_payload.take() {
+                let _ = overlay.webview.evaluate_script(&overlay::render_script(&payload));
             }
         }
+    }
+
+    /// Height reported by the overlay page after rendering its content.
+    pub fn set_overlay_height(&mut self, height: f32) {
+        if let Some(overlay) = self.overlay.as_mut() {
+            let height = height.round().clamp(1.0, 4000.0);
+            if overlay.reported_height != Some(height) {
+                overlay.reported_height = Some(height);
+            }
+        }
+    }
+
+    /// Show, move or hide the floating menu layer so it matches `spec`. The
+    /// page keeps its full size; the layer only covers the menu card.
+    pub fn sync_menu_overlay(&mut self, window: &Window, spec: Option<MenuOverlaySpec>) {
+        let Some(spec) = spec else {
+            if let Some(overlay) = self.overlay.as_mut() {
+                if overlay.visible {
+                    let _ = overlay.webview.set_visible(false);
+                    overlay.visible = false;
+                }
+                overlay.pending_payload = None;
+                overlay.last_payload.clear();
+                overlay.reported_height = None;
+                overlay.shown_since = None;
+                overlay.last_rect = None;
+            }
+            return;
+        };
+        if !self.ensure_menu_overlay(window) {
+            return;
+        }
+        let scale = window.scale_factor() as f64;
+        let size = window.inner_size();
+        let width_logical = (size.width as f64 / scale).max(1.0) as f32;
+        let height_logical = (size.height as f64 / scale).max(1.0) as f32;
+        let top = BASE_CHROME_HEIGHT + FLOATING_TOP_GAP;
+        let (x, width) = match spec.kind {
+            OverlayKind::Suggestions => {
+                (12.0_f32, (width_logical - 24.0).min(720.0).max(1.0))
+            }
+            OverlayKind::Extensions => {
+                let width = overlay::EXTENSIONS_WIDTH.min(width_logical - 20.0).max(1.0);
+                ((width_logical - width - 10.0).max(4.0), width)
+            }
+        };
+        let Some(overlay) = self.overlay.as_mut() else {
+            return;
+        };
+        if overlay.last_payload != spec.payload {
+            overlay.last_payload = spec.payload.clone();
+            overlay.estimate = spec.estimate_height;
+            if overlay.ready {
+                let _ = overlay
+                    .webview
+                    .evaluate_script(&overlay::render_script(&spec.payload));
+            } else {
+                overlay.pending_payload = Some(spec.payload.clone());
+            }
+        }
+        if !overlay.ready {
+            return;
+        }
+        let since = *overlay.shown_since.get_or_insert_with(Instant::now);
+        let known = overlay.reported_height.is_some()
+            || since.elapsed() >= Duration::from_millis(220);
+        if !known {
+            window.request_redraw();
+            return;
+        }
+        let height = overlay
+            .reported_height
+            .unwrap_or(overlay.estimate)
+            .clamp(40.0, (height_logical - top - 8.0).max(40.0));
+        let rect = Rect {
+            position: LogicalPosition::new(x as f64, top as f64).into(),
+            size: LogicalSize::new(width as f64, height as f64).into(),
+        };
+        let changed = overlay.last_rect != Some(rect);
+        // Always re-apply bounds: wry stretches every WebView2 controller to
+        // the whole window when the window is resized.
+        let _ = overlay.webview.set_bounds(rect);
+        overlay.last_rect = Some(rect);
+        let mut shown_now = false;
+        if !overlay.visible {
+            let _ = overlay.webview.set_visible(true);
+            overlay.visible = true;
+            shown_now = true;
+            if let Some(hwnd) = overlay.hwnd {
+                raise_hwnd(hwnd);
+            }
+        }
+        if changed {
+            window.request_redraw();
+        }
+        if shown_now {
+            // Showing the layer must not take keyboard focus away from the
+            // address bar. Keep focus on the parent window so typing continues.
+            self.focus_parent_active();
+        }
+    }
+
+    fn ensure_extension_popup(&mut self, window: &Window) -> bool {
+        if self.extension_popup.is_some() {
+            return true;
+        }
+        let parent = window_hwnd(window);
+        let before = parent.map(child_hwnds).unwrap_or_default();
+        let proxy = self.proxy.clone();
+        let p_new = self.proxy.clone();
+        let builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
+            .with_html("<!doctype html><html><body style=\"margin:0;background:#101620\"></body></html>")
+            .with_background_color((17, 22, 32, 255))
+            .with_bounds(Self::hidden_layer_rect())
+            .with_visible(false)
+            .with_focused(false)
+            .with_browser_extensions_enabled(true)
+            .with_user_agent(USER_AGENT)
+            .with_additional_browser_args(browser_arguments(self.hardware_acceleration))
+            .with_initialization_script_for_main_only(extensions::EXT_POPUP_SCRIPT.to_string(), true)
+            .with_new_window_req_handler(move |url, _features| {
+                let _ = p_new.send_event(UserEvent::Browser(BrowserEvent::NewWindow { url }));
+                NewWindowResponse::Deny
+            })
+            .with_ipc_handler(move |request| {
+                let message = request.body().trim().to_string();
+                if message.starts_with("extpopup:") {
+                    let _ = proxy.send_event(UserEvent::Browser(BrowserEvent::ExtPopup { message }));
+                }
+            });
+        let webview = match builder.build_as_child(window) {
+            Ok(webview) => webview,
+            Err(error) => {
+                eprintln!("extension popup: {error}");
+                return false;
+            }
+        };
+        let hwnd = parent.and_then(|parent| new_child_hwnd(&before, parent));
+        self.extension_popup = Some(ExtensionPopup {
+            webview,
+            hwnd,
+            width: EXT_POPUP_DEFAULT_WIDTH,
+            height: EXT_POPUP_DEFAULT_HEIGHT,
+            visible: false,
+            last_rect: None,
+            active_script: None,
+        });
+        true
+    }
+
+    /// True when the panel exists but its page closed itself (`window.close`),
+    /// which destroys the WebView2 container. The panel is then recreated on
+    /// the next open.
+    pub fn extension_popup_closed(&mut self) -> bool {
+        let dead = self
+            .extension_popup
+            .as_ref()
+            .map(|popup| popup.hwnd.map(|hwnd| !hwnd_alive(hwnd)).unwrap_or(false))
+            .unwrap_or(false);
+        if dead {
+            self.extension_popup = None;
+            self.popup_open_id = None;
+        }
+        dead
+    }
+
+    /// URL of the extension's action panel page, if the extension has one.
+    pub fn extension_popup_url(&self, id: &str) -> Option<String> {
+        let extension = self.extensions_cache.iter().find(|ext| ext.id == id)?;
+        if !extension.enabled {
+            return None;
+        }
+        let page = extension.popup.as_deref()?;
+        extensions::extension_page_url(id, page)
+    }
+
+    /// Show, resize or hide the extension action panel. `desired` carries the
+    /// extension id and the popup page URL; `None` closes the panel.
+    pub fn sync_extension_popup(&mut self, window: &Window, desired: Option<(String, String)>) {
+        // If the page closed itself, drop the dead WebView and rebuild below.
+        self.extension_popup_closed();
+        match desired {
+            None => {
+                self.hide_extension_popup();
+            }
+            Some((id, url)) => {
+                if self.extension_popup.is_none() && !self.ensure_extension_popup(window) {
+                    return;
+                }
+                let fresh = self.popup_open_id.as_deref() != Some(id.as_str());
+                if fresh {
+                    self.popup_open_id = Some(id.clone());
+                    let (active_url, active_title) = self
+                        .active_tab()
+                        .map(|tab| (tab.url.clone(), tab.title.clone()))
+                        .unwrap_or_default();
+                    if let Some(popup) = self.extension_popup.as_mut() {
+                        popup.width = EXT_POPUP_DEFAULT_WIDTH;
+                        popup.height = EXT_POPUP_DEFAULT_HEIGHT;
+                        if let Some(old) = popup.active_script.take() {
+                            adblock::remove_document_script(&popup.webview, &old);
+                        }
+                        // Let the popup's chrome.tabs.query see the page tab.
+                        let bridge = extensions::popup_tab_bridge_script(&active_url, &active_title);
+                        popup.active_script =
+                            adblock::add_document_script(&popup.webview, &bridge).ok();
+                        let _ = popup.webview.load_url(&url);
+                    }
+                }
+                let scale = window.scale_factor() as f64;
+                let size = window.inner_size();
+                let width_logical = (size.width as f64 / scale).max(1.0) as f32;
+                let height_logical = (size.height as f64 / scale).max(1.0) as f32;
+                let top = BASE_CHROME_HEIGHT + FLOATING_TOP_GAP;
+                let Some(popup) = self.extension_popup.as_mut() else {
+                    return;
+                };
+                let width = popup
+                    .width
+                    .clamp(200.0, 800.0)
+                    .min((width_logical - 16.0).max(1.0));
+                let height = popup
+                    .height
+                    .clamp(60.0, 640.0)
+                    .min((height_logical - top - 8.0).max(40.0));
+                let x = (width_logical - width - 10.0).max(4.0);
+                let rect = Rect {
+                    position: LogicalPosition::new(x as f64, top as f64).into(),
+                    size: LogicalSize::new(width as f64, height as f64).into(),
+                };
+                let _ = popup.webview.set_bounds(rect);
+                popup.last_rect = Some(rect);
+                if !popup.visible {
+                    let _ = popup.webview.set_visible(true);
+                    popup.visible = true;
+                    if let Some(hwnd) = popup.hwnd {
+                        raise_hwnd(hwnd);
+                    }
+                }
+                if fresh {
+                    let _ = popup.webview.focus();
+                }
+            }
+        }
+    }
+
+    /// The extension page reported its content size.
+    pub fn set_ext_popup_size(&mut self, width: f32, height: f32) {
+        if let Some(popup) = self.extension_popup.as_mut() {
+            let width = width.round().clamp(200.0, 800.0);
+            let height = height.round().clamp(60.0, 640.0);
+            popup.width = width;
+            popup.height = height;
+        }
+    }
+
+    pub fn hide_extension_popup(&mut self) {
+        if let Some(popup) = self.extension_popup.as_mut() {
+            if popup.visible {
+                let _ = popup.webview.set_visible(false);
+                popup.visible = false;
+            }
+            popup.last_rect = None;
+        }
+        self.popup_open_id = None;
+    }
+
+    // ── Store install (background download + unpack) ─────────────────────────
+
+    /// Start installing an extension from a store. The download and unpack run
+    /// on a background thread; the result arrives as `StoreInstallReady` so
+    /// the window never freezes during the install.
+    pub fn start_store_install(&mut self, store: Store, id: &str) -> bool {
+        let id = id.trim().to_ascii_lowercase();
+        if !config::valid_extension_id(&id) || self.pending_install.is_some() {
+            return false;
+        }
+        self.refresh_extensions();
+        if let Some(existing) = self.extensions_snapshot().iter().find(|ext| ext.id == id) {
+            let message = self.language.extension_already_installed(&existing.name);
+            self.show_store_toast(&message, false);
+            self.extension_notice = Some((false, message));
+            self.reload_internal(&[TabKind::Settings]);
+            return false;
+        }
+        self.pending_install = Some(id.clone());
+        self.pending_store_tab = self.active_tab().and_then(|tab| {
+            let matches_store = tab.kind == TabKind::Web
+                && extensions::store_extension_from_url(&tab.url)
+                    .map(|candidate| candidate.id.eq_ignore_ascii_case(&id))
+                    .unwrap_or(false);
+            matches_store.then_some(tab.id)
+        });
+        self.extension_notice = None;
+        self.reload_internal(&[TabKind::Settings]);
+        let proxy = self.proxy.clone();
+        let install_id = id.clone();
+        std::thread::spawn(move || {
+            let result = extensions::prepare_store_crx(store, &install_id);
+            let _ = proxy.send_event(UserEvent::Browser(BrowserEvent::StoreInstallReady {
+                id: install_id,
+                result,
+            }));
+        });
+        true
     }
 
     /// Install the extension whose store page is open in the active tab. The
@@ -1605,7 +2105,73 @@ impl Browser {
         if !candidate.id.eq_ignore_ascii_case(id.trim()) {
             return false;
         }
-        self.install_store_extension(candidate.store, &candidate.id)
+        self.start_store_install(candidate.store, &candidate.id)
+    }
+
+    /// Background download finished: register the extension with WebView2.
+    pub fn finish_store_install(
+        &mut self,
+        id: &str,
+        result: Result<extensions::PreparedExtension, String>,
+    ) {
+        if self.pending_install.as_deref() != Some(id) {
+            return;
+        }
+        self.pending_install = None;
+        let store_tab = self.pending_store_tab.take();
+        let outcome = match result {
+            Ok(prepared) => {
+                let raw = self
+                    .tabs
+                    .get(self.active)
+                    .or_else(|| self.tabs.first())
+                    .map(|tab| tab.webview.webview());
+                match raw {
+                    Some(raw) => extensions::add_prepared(&raw, &prepared),
+                    None => Err("No web view is available to install the extension.".to_string()),
+                }
+            }
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(info) => {
+                let message = self.language.extension_installed(&info.name);
+                self.show_store_toast(&message, false);
+                self.extension_notice = Some((false, message));
+                self.refresh_extensions();
+                self.reload_internal(&[TabKind::Settings]);
+                // Reload the store page that started the install so its button
+                // shows "Remove from Chrome", even if the user switched tabs or
+                // the extension opened its own tab during the download.
+                let store_index = store_tab.and_then(|tab_id| {
+                    self.tabs.iter().position(|tab| {
+                        tab.id == tab_id
+                            && tab.kind == TabKind::Web
+                            && extensions::store_extension_from_url(&tab.url)
+                                .map(|candidate| candidate.id == id)
+                                .unwrap_or(false)
+                    })
+                });
+                if let Some(index) = store_index {
+                    if let Some(tab) = self.tabs.get_mut(index) {
+                        tab.loading = true;
+                        let _ = tab.webview.reload();
+                    }
+                } else if self
+                    .store_candidate()
+                    .map(|candidate| candidate.id == id)
+                    .unwrap_or(false)
+                {
+                    self.reload_active();
+                }
+            }
+            Err(error) => {
+                let message = self.language.extension_install_error(&error);
+                self.show_store_toast(&message, true);
+                self.extension_notice = Some((true, message));
+                self.reload_internal(&[TabKind::Settings]);
+            }
+        }
     }
 
     /// Show a toast inside the active web page (store pages only).
