@@ -25,7 +25,7 @@ Núcleo is a web browser for 64-bit Windows 10 and 11. The interface, tabs, addr
 - **Forced page theme:** **Settings → General → Page theme** forces every page, including Gmail and GitHub, to light or dark. Automatic follows each site.
 - **Chrome extensions:** **Settings → Extensions** also installs unpacked extensions or `.crx` / ZIP files and lets you enable, disable or remove them.
 - **Two search engines:** Tor (DuckDuckGo) and Chrononium (Google), with an inline picker that does not cover the page.
-- **New tab with widgets:** a Bento grid with quick access to the 12 most used apps, a quick note saved automatically and a privacy card with the blocked-request counter and the ad blocker switch, plus search and engine buttons. **Edit widgets** shows or hides each card. The gear button changes the background with solid colors or a photo from your PC.
+- **New tab with widgets:** a Bento grid with quick access to the 12 most used apps, a quick note saved automatically and a privacy card with the blocked-request counter and protection status, plus search and engine buttons. **Edit widgets** shows or hides each card. The gear button changes the background with solid colors or a photo from your PC.
 - **Menu with History, Downloads and Settings:** open it from the top-right button or with the keyboard shortcuts.
 - **History:** local page with search, day grouping, remove one entry and clear all.
 - **Downloads:** native download manager with download state (downloading, completed or failed), search, Open, Show in folder and remove.
@@ -101,7 +101,7 @@ Open **Settings → Apps → Installed apps**, find **Núcleo** and press **Unin
   - **Passwords & data**: review imported passwords and personal data, show or hide passwords, delete one entry or delete all.
   - **Extensions**: install from the stores, or add an unpacked extension folder or a `.crx` / ZIP file, and enable, disable or remove installed extensions.
 - **Start page background:** click the gear button in the top-right corner of the start page. Pick a solid color, a custom color, **Choose photo…** to use an image from your PC (PNG, JPG, WebP, GIF or BMP, up to 25 MB), or **Default** to reset. The photo is copied into Núcleo's data folder.
-- **Start page widgets:** use **Edit widgets** on the start page to show or hide **Quick access**, **Quick note** and **Privacy**. The quick note saves as you type (up to 1,500 characters) and stays between sessions. The Privacy card shows how many requests the ad blocker stopped in this session and switches the blocker on or off.
+- **Start page widgets:** use **Edit widgets** on the start page to show or hide **Quick access**, **Quick note** and **Privacy**. The quick note saves as you type (up to 1,500 characters) and stays between sessions. The Privacy card shows how many requests the ad blocker stopped in this session and whether protection is on or off. Use the shield button in the toolbar or Settings to change it.
 - Downloads are saved directly to your Windows **Downloads** folder with a unique name (`file (1).ext`, `file (2).ext`, ...) without asking.
 
 ### Data sync
@@ -178,7 +178,7 @@ Open **Settings → Apps → Installed apps**, find **Núcleo** and press **Unin
 - Downloads list: `%APPDATA%\Nucleo\downloads.txt` (files are saved to your Downloads folder).
 - Imported passwords and personal data: `%APPDATA%\Nucleo\vault.dat`, encrypted with Windows DPAPI for the current user.
 - Start page background photo: `%APPDATA%\Nucleo\backgrounds\`.
-- Quick note and widget choices: `%APPDATA%\Nucleo\quick_note.txt` and `%APPDATA%\Nucleo\widget_prefs.txt`.
+- Quick note and widget choices: `%APPDATA%\Nucleo\quick_note.txt` and `%APPDATA%\Nucleo\widgets.txt`.
 - Extensions installed from the stores, `.crx` or ZIP files: `%APPDATA%\Nucleo\Extensions\`, with the folder registry in `%APPDATA%\Nucleo\extension_folders.txt`. Unpacked folders stay where you picked them.
 - Web profile (cache, cookies, Google session, extension storage): `%LOCALAPPDATA%\Nucleo\WebView2`.
 - Syncing only reads copies of Chrome, Edge, Brave and Firefox databases (`History`, `Network\Cookies`, `Login Data` and `Web Data` for Chromium; `places.sqlite`, `cookies.sqlite`, `logins.json`, `key4.db` and `formhistory.sqlite` for Firefox). It does not change those browsers and does not send data anywhere.
@@ -265,7 +265,7 @@ The installer lives in `installer/` and is a separate crate. It embeds `dist/Nuc
 - The Google account panel checks the WebView2 profile for Google session cookies (`src/account.rs`). Sign out deletes those cookies and reloads web tabs.
 - The page theme uses WebView2's preferred color scheme plus a document-start script (`src/theme.rs`). When a page does not follow the preferred scheme, the script detects the page brightness and applies an inverted color filter with corrected backgrounds and re-inverted media.
 - The start page background is stored in `config.txt` as `color:#rrggbb`, `image:<file>` or empty. The photo is embedded as a Base64 data URL when the local start page is generated, and local pages are reloaded when the background changes.
-- The New Tab widgets are drawn by the local start page. The quick note is saved as you type and stored in `quick_note.txt`; each widget can be hidden, and those choices live in `widget_prefs.txt`.
+- The New Tab widgets are drawn by the local start page. The quick note is saved as you type and stored in `quick_note.txt`; each widget can be hidden, and those choices live in `widgets.txt`.
 - The Assistant extracts readable page text with a document script through WebView2, builds plain-text messages capped at 3,000 characters and sends them from a persistent worker thread with WinHTTP to Gemini's `:streamGenerateContent?alt=sse` endpoint (or an OpenAI-compatible `/chat/completions`). A shared SSE parser turns each event into text fragments that the panel paints as they arrive. The AI session reuses its TCP/TLS connection between requests, and a watchdog ends silent streams after 75 seconds.
 - When you go back from a web page to a local page, the tab remembers which local page it came from (`local_origin`) and restores its kind, title, empty address bar and stopped loading state.
 - Local pages are generated in Rust and loaded with `load_html`; their buttons and shortcuts talk to Rust through `window.ipc.postMessage` with a per-session token, so web pages cannot trigger privileged actions.

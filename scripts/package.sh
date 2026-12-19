@@ -4,7 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="0.8.0"
+VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+if [ -z "$VERSION" ]; then
+  echo "Could not read the version from Cargo.toml" >&2
+  exit 1
+fi
 ZIP="dist/Nucleo-${VERSION}-win64.zip"
 
 echo "==> Building Núcleo (release)"

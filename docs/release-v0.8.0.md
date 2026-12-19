@@ -9,7 +9,7 @@ This update adds the **built-in Assistant with streaming answers**, brings back 
 - 🪶 **Lightweight model and short context** — defaults to `gemini-3.5-flash-lite` with reasoning kept to a minimum so answers start fast. Page context is cut strictly to **3,000 characters** of plain text, and chat history to another 3,000. If Google answers 404, 429 or 503 for a model, Núcleo retries with the next model in the fallback chain.
 - 🔗 **Google account panel** — the **G** button links your Google profile, shows **Google account linked** when a Google session exists in the Núcleo profile, opens your account page and signs out. Google sites stay signed in until you sign out. Your password is typed only on Google's sign-in page.
 - 🌑 **Dark Chrome-style interface** — a new Chrome dark palette across the whole browser: `#202124` shell, `#292A2D` panels, `#35363A` cards, `#3C4043` borders, `#E8EAED` text and `#8AB4F8` accent. Tabs, toolbar, address bar, engine picker, menus, Assistant side panel, account panel, overlays, extension popups, start page, History, Downloads and Settings all match.
-- 🧩 **Bento New Tab** — a card grid with **Quick access** (12 most used apps), **Quick note** (auto-saved, up to 1,500 characters, kept in `quick_note.txt`) and **Privacy** (requests blocked this session and the ad blocker switch). **Edit widgets** shows or hides each card; **Reset** brings all cards back.
+- 🧩 **Bento New Tab** — a card grid with **Quick access** (12 most used apps), **Quick note** (auto-saved, up to 1,500 characters, kept in `quick_note.txt`) and **Privacy** (requests blocked this session and protection status). **Edit widgets** shows or hides each card; **Reset** brings all cards back.
 - 🛍️ **Store install polish** — the store's “Choose Chrome” promo frame no longer sits on top of **Add to Chrome**, failed installs restore the button label, and `tar.exe` unpacks extension packages without flashing a console window. The store toast uses the new dark palette.
 
 ## What changed
@@ -35,8 +35,8 @@ This update adds the **built-in Assistant with streaming answers**, brings back 
 - New dark Chrome palette for the egui chrome and every local page: shell `#202124`, panels `#292A2D`, cards `#35363A`, borders `#3C4043`, text `#E8EAED`, secondary `#9AA0A6`, accent `#8AB4F8`. Address bar placeholder is now "Ask Núcleo AI or type a URL" / "Pregunta a Núcleo IA o escribe una URL".
 - Assistant side panel with header, close and new chat buttons, action chips, scrollable conversation, page context line, input and send button.
 - Start page redesigned: Bento grid with Quick access, Quick note and Privacy cards, a floating background/settings rail at the bottom-left, and the existing search box, engine chips and background picker. Hero text: "Núcleo AI", "Ask anything." / "Find it faster."
-- Quick note saves through IPC into `%APPDATA%\Nucleo\quick_note.txt`; widget visibility (apps, note, privacy) saves into `widget_prefs.txt`, with **Edit widgets** and **Reset**.
-- Privacy card shows the session blocked-request counter and turns the ad blocker on or off.
+- Quick note saves through IPC into `%APPDATA%\Nucleo\quick_note.txt`; widget visibility (apps, note, privacy) saves into `widgets.txt`, with **Edit widgets** and **Reset**.
+- Privacy card shows the session blocked-request counter and whether protection is on or off (the blocker is switched from the toolbar shield or Settings).
 - Extension popup layer, suggestions overlay, store toast and internal pages restyled to the dark palette.
 
 ### Extensions and store (`src/extensions.rs`)
@@ -80,6 +80,6 @@ This update adds the **built-in Assistant with streaming answers**, brings back 
 ## SHA-256 checksums
 
 ```
-9975aa6d085ec3f4576f6c857effbe0ff91461bb422e5ea10438d7abec992a56  Nucleo-Setup.exe
-f5f91752da3d6f52de504fc2025c45901b6eba2bc9dbf45ac1e5f640b0cd6a0e  Nucleo-0.8.0-win64.zip
+f846cafc81644462ab84a77da8edc8de8d041216b4b95df882a60cdfb5448f9f  Nucleo-Setup.exe
+b5fb41e16fc60a393c4712bf4cb1a33d989a32c5c13f30a103fec1dbd120415c  Nucleo-0.8.0-win64.zip
 ```

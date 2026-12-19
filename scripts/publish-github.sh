@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publish Núcleo on GitHub: create the repository (if needed), push main and the tag,
-# and create the v0.8.0 release with Nucleo-Setup.exe and the portable ZIP.
+# and create the release for the version in Cargo.toml with Nucleo-Setup.exe and the portable ZIP.
 #
 # Requirements: git, GitHub CLI (gh) and a signed-in session: gh auth login
 # Usage: bash scripts/publish-github.sh [repository-name]
@@ -8,10 +8,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 REPO_NAME="${1:-nucleo}"
-TAG="v0.8.0"
+VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+if [ -z "$VERSION" ]; then
+  echo "Could not read the version from Cargo.toml" >&2
+  exit 1
+fi
+TAG="v$VERSION"
 SETUP="dist/Nucleo-Setup.exe"
-ZIP="dist/Nucleo-0.8.0-win64.zip"
-NOTES="docs/release-v0.8.0.md"
+ZIP="dist/Nucleo-${VERSION}-win64.zip"
+NOTES="docs/release-v${VERSION}.md"
 
 GH="$(command -v gh 2>/dev/null || true)"
 if [ -z "$GH" ] && [ -x "$HOME/.local/tools/gh/bin/gh.exe" ]; then
@@ -41,7 +46,7 @@ fi
 if ! git remote get-url origin >/dev/null 2>&1; then
   echo "==> Creating public GitHub repository $REPO_NAME"
   "$GH" repo create "$REPO_NAME" --public --source=. --remote=origin \
-    --description "Núcleo: a lightweight Windows web browser written in Rust, with a native ad blocker (including YouTube) you can switch off, data sync from Chrome/Edge/Brave/Firefox (history, cookies, passwords and personal data), Google account linking, extensions installed directly from Chrome Web Store and Edge Add-ons, forced light/dark page themes, a customizable start page background, hardware acceleration control and Tor (DuckDuckGo) and Chrononium (Google) search engines" \
+    --description "Núcleo: a lightweight Windows web browser written in Rust, with a built-in AI Assistant with streaming, a dark Chrome-style interface, a native ad blocker (including YouTube) you can switch off, data sync from Chrome/Edge/Brave/Firefox (history, cookies, passwords and personal data), Google account linking, extensions installed directly from Chrome Web Store and Edge Add-ons, forced light/dark page themes, a customizable start page background with widgets, hardware acceleration control and Tor (DuckDuckGo) and Chrononium (Google) search engines" \
     --push
 else
   echo "==> Pushing main to origin"
@@ -53,12 +58,12 @@ git push origin "$TAG"
 
 if "$GH" release view "$TAG" >/dev/null 2>&1; then
   echo "==> Release $TAG already exists; updating files"
-  "$GH" release edit "$TAG" --title "Núcleo 0.8.0" --notes-file "$NOTES"
+  "$GH" release edit "$TAG" --title "Núcleo $VERSION" --notes-file "$NOTES"
   "$GH" release upload "$TAG" "$SETUP" "$ZIP" --clobber
 else
   echo "==> Creating release $TAG"
   "$GH" release create "$TAG" "$SETUP" "$ZIP" \
-    --title "Núcleo 0.8.0" \
+    --title "Núcleo $VERSION" \
     --notes-file "$NOTES"
 fi
 

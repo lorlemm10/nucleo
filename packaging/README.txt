@@ -23,7 +23,7 @@ FEATURES
   Gemini API key in the panel, or skip it: summaries and key points work locally.
   The Assistant sends at most 3,000 characters of plain-text page content.
 - New tab with widgets: Quick access, Quick note (saved automatically) and Privacy
-  (blocked requests and the ad blocker switch), plus Edit widgets.
+  (blocked requests and protection status), plus Edit widgets.
 - Native ad blocker with a switch: blocks ad and tracker requests, hides common
   ad slots and removes YouTube ads (in-video ads, sponsored cards and the
   Premium upsell). The shield button next to the menu turns it on or off (on by
@@ -82,7 +82,7 @@ YOUR DATA
   with Windows DPAPI for your user)
 - Start page background photo: %APPDATA%\Nucleo\backgrounds
 - Quick note and widget choices: %APPDATA%\Nucleo\quick_note.txt and
-  widget_prefs.txt
+  widgets.txt
 - Extensions installed from the stores, .crx or ZIP: %APPDATA%\Nucleo\Extensions
   and %APPDATA%\Nucleo\extension_folders.txt
 - Web profile (cache, cookies, Google session, extension storage):
