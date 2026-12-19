@@ -1,8 +1,8 @@
 1 ICON "nucleo.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,6,0,0
-PRODUCTVERSION 0,6,0,0
+FILEVERSION 0,8,0,0
+PRODUCTVERSION 0,8,0,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -12,11 +12,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Nucleo"
       VALUE "FileDescription", "Nucleo Setup"
-      VALUE "FileVersion", "0.7.0"
+      VALUE "FileVersion", "0.8.0"
       VALUE "InternalName", "Nucleo-Setup"
       VALUE "OriginalFilename", "Nucleo-Setup.exe"
       VALUE "ProductName", "Nucleo"
-      VALUE "ProductVersion", "0.7.0"
+      VALUE "ProductVersion", "0.8.0"
     END
   END
   BLOCK "VarFileInfo"

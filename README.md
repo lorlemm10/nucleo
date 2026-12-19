@@ -1,13 +1,13 @@
 # Núcleo
 
-**A lightweight Windows web browser written in Rust, with a native ad blocker (including YouTube) you can switch off, history, downloads, address-bar suggestions with Google autocomplete, app shortcuts, full data import from Chrome, Edge, Brave and Firefox (bookmarks, history, previous searches, cookies, passwords and personal data, plus password CSV and cookie JSON files), Google account linking, extensions installed directly from Chrome Web Store and Edge Add-ons, a forced light/dark page theme, a customizable start page background, a hardware acceleration switch and two search engines: Tor (DuckDuckGo) and Chrononium (Google).**
+**A lightweight Windows web browser written in Rust, with a dark Chrome-style interface, a built-in AI Assistant with streaming answers, a native ad blocker (including YouTube) you can switch off, history, downloads, address-bar suggestions with Google autocomplete, a new tab with widgets and a quick note, full data import from Chrome, Edge, Brave and Firefox (bookmarks, history, previous searches, cookies, passwords and personal data, plus password CSV and cookie JSON files), Google account linking, extensions installed directly from Chrome Web Store and Edge Add-ons, a forced light/dark page theme, a customizable start page background, a hardware acceleration switch and two search engines: Tor (DuckDuckGo) and Chrononium (Google).**
 
 ![Rust](https://img.shields.io/badge/Rust-2024-orange?logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Version](https://img.shields.io/badge/version-0.7.0-blue)
+![Version](https://img.shields.io/badge/version-0.8.0-blue)
 
-[⬇️ Download installer](../../releases/latest/download/Nucleo-Setup.exe) · [⬇️ Download portable ZIP](../../releases/latest/download/Nucleo-0.7.0-win64.zip) · [All releases](../../releases/latest)
+[⬇️ Download installer](../../releases/latest/download/Nucleo-Setup.exe) · [⬇️ Download portable ZIP](../../releases/latest/download/Nucleo-0.8.0-win64.zip) · [All releases](../../releases/latest)
 
 ![Núcleo start page](docs/screenshots/start-page.png)
 
@@ -16,6 +16,7 @@
 Núcleo is a web browser for 64-bit Windows 10 and 11. The interface, tabs, address bar, engine picker, start page, menu, history, downloads and all logic are written in Rust. Web content is rendered with WebView2, the Chromium engine included in Windows.
 
 - **Fast and light:** small executable (about 6 MB), no Electron or Node. The interface is drawn with OpenGL (egui + glow) and only repaints when something changes. Hidden tabs are suspended to release memory.
+- **Built-in AI Assistant with streaming:** the sparkle button opens a side panel to summarize the page, list its key points, translate it or chat about it. Answers appear word by word over Server-Sent Events. It uses Google Gemini with a free API key (or any OpenAI-compatible endpoint) and sends at most 3,000 characters of plain-text page content. Without a key, summaries and key points still work locally.
 - **Native ad blocker with a switch:** built into the browser, with no external programs. It blocks requests to ad and tracker hosts, removes YouTube ads (in-video ads and sponsored cards), hides common ad slots and shows how many requests were blocked this session in the menu. The shield button next to the menu turns it on or off (on by default, remembered).
 - **Full data import:** **Settings → Sync data** imports bookmarks, history, previous searches, cookies, passwords and personal data (autofill values and addresses) from Google Chrome, Edge, Brave and Firefox, so your visited pages, sessions and logins carry over. It also has **Import passwords (.csv)** for the Chromium CSV format and **Import sessions (.json)** for cookies exported as JSON (Cookie-Editor). Imported passwords and personal data are stored encrypted with Windows DPAPI, labelled by type (password, email, phone, address…) with page name, URL and source, and offered on matching sites through a **Fill with Núcleo** button.
 - **Address-bar suggestions:** click or type in the address bar to see a dark dropdown that floats over the page (the page never moves) with matching previous searches, bookmarks and history (each with its own icon, title and URL) ranked by relevance, plus live Google suggestions. Move with ↑/↓, open with Enter or a click, close with Esc or by clicking outside.
@@ -24,7 +25,7 @@ Núcleo is a web browser for 64-bit Windows 10 and 11. The interface, tabs, addr
 - **Forced page theme:** **Settings → General → Page theme** forces every page, including Gmail and GitHub, to light or dark. Automatic follows each site.
 - **Chrome extensions:** **Settings → Extensions** also installs unpacked extensions or `.crx` / ZIP files and lets you enable, disable or remove them.
 - **Two search engines:** Tor (DuckDuckGo) and Chrononium (Google), with an inline picker that does not cover the page.
-- **Start page with app shortcuts:** a grid with links to the 12 most used apps, plus search and engine buttons. The gear button changes the background with solid colors or a photo from your PC.
+- **New tab with widgets:** a Bento grid with quick access to the 12 most used apps, a quick note saved automatically and a privacy card with the blocked-request counter and the ad blocker switch, plus search and engine buttons. **Edit widgets** shows or hides each card. The gear button changes the background with solid colors or a photo from your PC.
 - **Menu with History, Downloads and Settings:** open it from the top-right button or with the keyboard shortcuts.
 - **History:** local page with search, day grouping, remove one entry and clear all.
 - **Downloads:** native download manager with download state (downloading, completed or failed), search, Open, Show in folder and remove.
@@ -46,15 +47,15 @@ Núcleo is a web browser for 64-bit Windows 10 and 11. The interface, tabs, addr
 
 Change engines from the pill in the top bar or from the buttons on the start page.
 
-## What's new in 0.7.0
+## What's new in 0.8.0
 
-- **Floating menus, no black strip:** the address-bar suggestions and the Extensions popup now draw in a transparent WebView2 overlay that floats over the page. The page is no longer pushed down or resized when a menu opens (the black band is gone), and rounded corners let the page show behind them.
-- **Fast one-click store installs:** **Add to Chrome** / **Get** downloads and unpacks in a background thread, so the window never freezes. The store page reloads to **Remove from Chrome** (even if you switched tabs or the extension opened its own onboarding tab), the Extensions popup shows **Installed** (never a stale **Install** button), and there is no need to install twice.
-- **Extension action panels:** clicking an extension row or a pinned button opens the extension's real popup in a small opaque panel anchored under the toolbar (right-aligned), sized to its content, with Esc / outside-click / focus-loss closing. Extension pages see the real active tab through a `chrome.tabs.query` bridge, so Monica's popup opens its in-page panel instead of the “You need to refresh this page” screen; Dark Reader's popup renders fully.
-- **Custom uninstall confirmation:** removing an extension from the Extensions popup, from **Settings → Extensions**, or from the store's **Remove from Chrome** button now asks **Cancel / Uninstall** first. Confirming removes files and profile data, reloads the store page and clears the installed card.
-- **Settings → Extensions** uses a matching in-page confirmation dialog; all new strings are translated to English and Spanish.
+- **Built-in AI Assistant with streaming:** a side panel with **Summarize page**, **Key points**, **Translate** and free chat. Answers appear word by word over Server-Sent Events. Connect a free Google Gemini key in the panel, or use any OpenAI-compatible endpoint in `config.txt`. Without a key, summaries and key points still work locally.
+- **Google account panel:** the **G** button links your Google profile, shows when the account is linked, opens your account page and signs out. Google sites stay signed in in the Núcleo profile.
+- **Dark Chrome-style interface:** a new palette (`#202124` shell, `#292A2D` panels, `#8AB4F8` accent) across the toolbar, tabs, address bar, menus, side panel, start page, History, Downloads and Settings.
+- **Bento New Tab:** Quick access, Quick note (saved to `quick_note.txt`) and a Privacy card with the blocked-request counter, plus **Edit widgets** to show or hide cards.
+- **Store and extension polish:** the store's “Choose Chrome” promo frame no longer covers **Add to Chrome**, and background unpacks no longer flash a console window.
 
-See [docs/release-v0.7.0.md](docs/release-v0.7.0.md) for the full release notes.
+See [docs/release-v0.8.0.md](docs/release-v0.8.0.md) for the full release notes.
 
 ## Download and install
 
@@ -66,7 +67,7 @@ See [docs/release-v0.7.0.md](docs/release-v0.7.0.md) for the full release notes.
 
 ### Portable ZIP
 
-1. Download **[Nucleo-0.7.0-win64.zip](../../releases/latest/download/Nucleo-0.7.0-win64.zip)**.
+1. Download **[Nucleo-0.8.0-win64.zip](../../releases/latest/download/Nucleo-0.8.0-win64.zip)**.
 2. Extract it wherever you want and run `nucleo.exe`. Keep `WebView2Loader.dll` next to `nucleo.exe`.
 
 ### Requirements
@@ -91,6 +92,7 @@ Open **Settings → Apps → Installed apps**, find **Núcleo** and press **Unin
 - Press the **shield button** (next to the menu button) to turn the ad blocker on or off. It is on by default. The shield is green when the blocker is on and grey with a line when it is off.
 - Press the **puzzle button** (next to the shield) to open the floating Extensions panel. On a Chrome Web Store or Edge Add-ons page it offers **Install from Chrome Web Store** / **Install from Edge Add-ons**. Installed extensions can be pinned, configured or uninstalled from the panel; pinned icons appear next to the engine pill.
 - Press the **G button** (next to the puzzle) to open the Google account panel: sign in, open your account or sign out.
+- Press the **sparkle button** (top right) to open the Assistant side panel. Ask a question or use **Summarize page**, **Key points** or **Translate**. The first time, paste a free Google Gemini API key, or use a summary action without a key for a local summary. **New chat** clears the conversation.
 - Press the **menu button** (top right) to open the side menu: New tab, History, Downloads, Settings, and the ad blocker status.
 - **History** and **Downloads** open as tabs; they update automatically when new pages are visited or files are downloaded.
 - **Settings** has four tabs:
@@ -99,6 +101,7 @@ Open **Settings → Apps → Installed apps**, find **Núcleo** and press **Unin
   - **Passwords & data**: review imported passwords and personal data, show or hide passwords, delete one entry or delete all.
   - **Extensions**: install from the stores, or add an unpacked extension folder or a `.crx` / ZIP file, and enable, disable or remove installed extensions.
 - **Start page background:** click the gear button in the top-right corner of the start page. Pick a solid color, a custom color, **Choose photo…** to use an image from your PC (PNG, JPG, WebP, GIF or BMP, up to 25 MB), or **Default** to reset. The photo is copied into Núcleo's data folder.
+- **Start page widgets:** use **Edit widgets** on the start page to show or hide **Quick access**, **Quick note** and **Privacy**. The quick note saves as you type (up to 1,500 characters) and stays between sessions. The Privacy card shows how many requests the ad blocker stopped in this session and switches the blocker on or off.
 - Downloads are saved directly to your Windows **Downloads** folder with a unique name (`file (1).ext`, `file (2).ext`, ...) without asking.
 
 ### Data sync
@@ -112,6 +115,16 @@ Open **Settings → Apps → Installed apps**, find **Núcleo** and press **Unin
 - **Brave cookies:** if Brave is open, its cookie database can be locked. Close Brave and sync again.
 - **Read-only:** Núcleo reads temporary copies of the browser databases (including WAL files), so it never changes those browsers and they can stay open.
 - If no profile is found for a browser, its button is disabled.
+
+### Assistant
+
+- **Connect Gemini:** open the Assistant and paste a free key from Google AI Studio (`aistudio.google.com/apikey`) into **Paste your API key** → **Save key**. The key is saved on this PC in `%APPDATA%\Nucleo\config.txt` (`ai_api_key=…`). Use **Change key** or **Remove saved key** from the same card.
+- **Default model:** `gemini-3.5-flash-lite` with reasoning kept to a minimum for fast, short answers. If Google retires, limits or overloads a model, Núcleo tries `gemini-2.5-flash-lite`, `gemini-2.5-flash` and `gemini-3.5-flash`.
+- **Other providers:** set `ai_base_url=https://host/v1` in `config.txt` to use any OpenAI-compatible endpoint (Groq, OpenRouter, a local server, ...) and optionally `ai_model=…`. The environment variables `NUCLEO_AI_KEY`, `NUCLEO_AI_MODEL` and `NUCLEO_AI_BASE_URL` also work.
+- **What is sent:** the page title, URL, selected text and readable text of the active page, cut strictly to 3,000 characters in total, plus up to 12 previous turns capped at another 3,000 characters. Scripts, styles, forms, navigation and hidden elements are removed first, and only plain text is sent.
+- **Without a key:** **Summarize page** and **Key points** use a local extractive summarizer on your PC. **Translate** and chat ask you to connect Gemini.
+- **Errors and timeouts:** if the provider sends nothing for 75 seconds, the request ends with a clear message. Wrong keys and quota limits are explained in the panel.
+- **New chat:** the plus button in the Assistant header clears the conversation so you can start again.
 
 ### Google account
 
@@ -160,15 +173,17 @@ Open **Settings → Apps → Installed apps**, find **Núcleo** and press **Unin
 
 ## Data and privacy
 
-- Settings (engine, language, hardware acceleration, ad blocker, page theme, pinned extensions and start page background): `%APPDATA%\Nucleo\config.txt`.
+- Settings (engine, language, hardware acceleration, ad blocker, page theme, pinned extensions, start page background and the Assistant API key, model and base URL): `%APPDATA%\Nucleo\config.txt`.
 - History: `%APPDATA%\Nucleo\history.txt` (up to 2000 web pages; local pages are not recorded).
 - Downloads list: `%APPDATA%\Nucleo\downloads.txt` (files are saved to your Downloads folder).
 - Imported passwords and personal data: `%APPDATA%\Nucleo\vault.dat`, encrypted with Windows DPAPI for the current user.
 - Start page background photo: `%APPDATA%\Nucleo\backgrounds\`.
+- Quick note and widget choices: `%APPDATA%\Nucleo\quick_note.txt` and `%APPDATA%\Nucleo\widget_prefs.txt`.
 - Extensions installed from the stores, `.crx` or ZIP files: `%APPDATA%\Nucleo\Extensions\`, with the folder registry in `%APPDATA%\Nucleo\extension_folders.txt`. Unpacked folders stay where you picked them.
 - Web profile (cache, cookies, Google session, extension storage): `%LOCALAPPDATA%\Nucleo\WebView2`.
 - Syncing only reads copies of Chrome, Edge, Brave and Firefox databases (`History`, `Network\Cookies`, `Login Data` and `Web Data` for Chromium; `places.sqlite`, `cookies.sqlite`, `logins.json`, `key4.db` and `formhistory.sqlite` for Firefox). It does not change those browsers and does not send data anywhere.
 - The start page, History, Downloads and Settings pages are local: they make no network requests.
+- Assistant requests go directly from this PC to Google Gemini (or the custom endpoint in `ai_base_url`). There is no Núcleo server in between. The API key is stored as plain text in `config.txt` in your Windows user profile; do not share that file.
 - Núcleo has no telemetry or analytics.
 
 ## Build
@@ -204,6 +219,8 @@ The installer lives in `installer/` and is a separate crate. It embeds `dist/Nuc
 | `src/main.rs` | Window (winit + glutin/OpenGL), event loop, actions/events and coordination between the UI and WebView2 |
 | `src/ui.rs` | Hand-drawn egui chrome: tabs, navigation buttons, address bar, engine picker, side menu, icons and loading bar |
 | `src/browser.rs` | Tabs, WebView2 child views, tab suspension for low RAM, hardware acceleration and ad blocker switches, navigation, internal pages, history, downloads, sync and extensions coordination, IPC |
+| `src/ai.rs` | Built-in AI Assistant: settings, prompts, page text extraction, Gemini and OpenAI-compatible streaming, SSE parser and local summaries |
+| `src/http.rs` | WinHTTP client with reusable sessions (a dedicated one for the Assistant) and streaming POST |
 | `src/engines.rs` | Tor and Chrononium definitions, address/search resolution and titles |
 | `src/start_page.rs` | Local start page, generated in Rust (search, engines, most used apps, background gear and photo loading) |
 | `src/pages.rs` | Local History, Downloads and Settings pages generated in Rust (General, Sync data and Extensions tabs) |
@@ -233,6 +250,7 @@ The installer lives in `installer/` and is a separate crate. It embeds `dist/Nuc
 | `docs/release-v0.5.0.md` | Release notes for 0.5.0 |
 | `docs/release-v0.6.0.md` | Release notes for 0.6.0 |
 | `docs/release-v0.7.0.md` | Release notes for 0.7.0 |
+| `docs/release-v0.8.0.md` | Release notes for 0.8.0 |
 
 ## How it works
 
@@ -247,6 +265,8 @@ The installer lives in `installer/` and is a separate crate. It embeds `dist/Nuc
 - The Google account panel checks the WebView2 profile for Google session cookies (`src/account.rs`). Sign out deletes those cookies and reloads web tabs.
 - The page theme uses WebView2's preferred color scheme plus a document-start script (`src/theme.rs`). When a page does not follow the preferred scheme, the script detects the page brightness and applies an inverted color filter with corrected backgrounds and re-inverted media.
 - The start page background is stored in `config.txt` as `color:#rrggbb`, `image:<file>` or empty. The photo is embedded as a Base64 data URL when the local start page is generated, and local pages are reloaded when the background changes.
+- The New Tab widgets are drawn by the local start page. The quick note is saved as you type and stored in `quick_note.txt`; each widget can be hidden, and those choices live in `widget_prefs.txt`.
+- The Assistant extracts readable page text with a document script through WebView2, builds plain-text messages capped at 3,000 characters and sends them from a persistent worker thread with WinHTTP to Gemini's `:streamGenerateContent?alt=sse` endpoint (or an OpenAI-compatible `/chat/completions`). A shared SSE parser turns each event into text fragments that the panel paints as they arrive. The AI session reuses its TCP/TLS connection between requests, and a watchdog ends silent streams after 75 seconds.
 - When you go back from a web page to a local page, the tab remembers which local page it came from (`local_origin`) and restores its kind, title, empty address bar and stopped loading state.
 - Local pages are generated in Rust and loaded with `load_html`; their buttons and shortcuts talk to Rust through `window.ipc.postMessage` with a per-session token, so web pages cannot trigger privileged actions.
 - Downloads use WebView2's native download events (`with_download_started_handler` / `with_download_completed_handler`).
