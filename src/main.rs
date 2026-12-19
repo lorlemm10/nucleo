@@ -2,6 +2,7 @@
 
 mod account;
 mod adblock;
+mod ai;
 mod base64;
 mod bookmarks;
 mod browser;
@@ -27,7 +28,8 @@ mod vault;
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_glow::winit::EguiGlow;
@@ -52,6 +54,33 @@ pub enum UserEvent {
     Browser(BrowserEvent),
     /// Google autocomplete results for the address bar.
     Suggestions { query: String, items: Vec<String> },
+    /// A new text fragment arrived from the Assistant's streaming response.
+    AssistantDelta { id: u64, delta: String },
+    /// The Assistant's AI request finished (or failed).
+    AssistantFinished { id: u64, result: Result<String, String> },
+    /// The Assistant's page extraction or AI request timed out.
+    AssistantTimeout { id: u64 },
+}
+
+struct PendingAssistant {
+    id: u64,
+    task: ai::Task,
+    question: String,
+    /// Last time a stream fragment arrived; the watchdog uses it to allow
+    /// long answers while still catching a stalled request.
+    activity: Arc<Mutex<Instant>>,
+    done: Arc<AtomicBool>,
+}
+
+/// One Assistant request handled by the persistent AI worker thread. Keeping
+/// all requests on the same thread lets WinHTTP reuse its pooled TCP/TLS
+/// connection between calls.
+struct AiJob {
+    id: u64,
+    settings: ai::AiSettings,
+    system: String,
+    messages: Vec<(String, String)>,
+    language: crate::i18n::Language,
 }
 
 // ── OpenGL window (winit + glutin) ───────────────────────────────────────────
@@ -180,10 +209,33 @@ struct App {
     ui: UiState,
     repaint_deadline: Option<Instant>,
     exit_requested: bool,
+    pending_assistant: Option<PendingAssistant>,
+    next_assistant_id: u64,
+    ai_tx: std::sync::mpsc::Sender<AiJob>,
 }
 
 impl App {
     fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+        let (ai_tx, ai_rx) = std::sync::mpsc::channel::<AiJob>();
+        let worker_proxy = proxy.clone();
+        std::thread::spawn(move || {
+            while let Ok(job) = ai_rx.recv() {
+                let id = job.id;
+                let result = ai::chat_stream(
+                    &job.settings,
+                    &job.system,
+                    &job.messages,
+                    job.language,
+                    |delta| {
+                        let _ = worker_proxy.send_event(UserEvent::AssistantDelta {
+                            id,
+                            delta: delta.to_string(),
+                        });
+                    },
+                );
+                let _ = worker_proxy.send_event(UserEvent::AssistantFinished { id, result });
+            }
+        });
         Self {
             proxy,
             gl_window: None,
@@ -193,6 +245,9 @@ impl App {
             ui: UiState::new(),
             repaint_deadline: None,
             exit_requested: false,
+            pending_assistant: None,
+            next_assistant_id: 1,
+            ai_tx,
         }
     }
 
@@ -230,7 +285,7 @@ impl App {
             // window layered below the chrome area.
             unsafe {
                 use glow::HasContext as _;
-                gl.clear_color(8.0 / 255.0, 11.0 / 255.0, 17.0 / 255.0, 1.0);
+                gl.clear_color(32.0 / 255.0, 33.0 / 255.0, 36.0 / 255.0, 1.0);
                 gl.clear(glow::COLOR_BUFFER_BIT);
             }
             egui.paint(window);
@@ -295,6 +350,8 @@ impl App {
             ui,
             proxy,
             exit_requested,
+            pending_assistant,
+            next_assistant_id,
             ..
         } = self;
         let Some(gl_window) = gl_window.as_ref() else {
@@ -414,32 +471,58 @@ impl App {
                     config::save(&browser.config());
                 }
                 UiAction::RefreshExtensions => browser.refresh_extensions(),
-                UiAction::RefreshAccount => browser.refresh_google_account(),
-                UiAction::OpenExtension { id, popup_only } => {
-                    let popup_url = if popup_only {
-                        browser.extension_popup_url(&id)
-                    } else {
-                        None
-                    };
-                    if let Some(_url) = popup_url {
-                        // Show the extension's own action popup in the small
-                        // anchored panel, like Chrome and Brave do.
-                        ui.close_overlays();
-                        ui.extension_popup = Some(id.clone());
-                    } else if let Some(url) = browser.extension_url(&id, popup_only) {
-                        ui.close_overlays();
-                        browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
-                        match browser.create_tab(window, NewTabContent::Url(url), proxy, true) {
-                            Ok(_) => {
-                                ui.sync_to_active(browser);
-                                browser.update_history_flags();
-                                browser.focus_active();
-                                browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
-                            }
-                            Err(error) => eprintln!("{error}"),
+                UiAction::AssistantTask { task, question } => {
+                    let id = *next_assistant_id;
+                    *next_assistant_id += 1;
+                    let activity = Arc::new(Mutex::new(Instant::now()));
+                    let done = Arc::new(AtomicBool::new(false));
+                    *pending_assistant = Some(PendingAssistant {
+                        id,
+                        task,
+                        question,
+                        activity: activity.clone(),
+                        done: done.clone(),
+                    });
+                    browser.request_page_context(id);
+                    let timeout_proxy = proxy.clone();
+                    std::thread::spawn(move || loop {
+                        std::thread::sleep(Duration::from_secs(5));
+                        if done.load(Ordering::Relaxed) {
+                            break;
                         }
+                        let idle = activity
+                            .lock()
+                            .map(|last| last.elapsed())
+                            .unwrap_or(Duration::ZERO);
+                        if idle >= Duration::from_secs(75) {
+                            let _ = timeout_proxy.send_event(UserEvent::AssistantTimeout { id });
+                            break;
+                        }
+                    });
+                }
+                UiAction::SaveAiKey(key) => {
+                    browser.set_ai_key(&key);
+                    config::save(&browser.config());
+                    ui.on_ai_key_saved();
+                }
+                UiAction::ClearAiKey => {
+                    browser.set_ai_key("");
+                    config::save(&browser.config());
+                    ui.on_ai_key_removed();
+                }
+                UiAction::OpenNewTabUrl(url) => {
+                    browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
+                    match browser.create_tab(window, NewTabContent::Url(url), proxy, true) {
+                        Ok(_) => {
+                            ui.sync_to_active(browser);
+                            browser.update_history_flags();
+                            browser.focus_active();
+                            browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
+                        }
+                        Err(error) => eprintln!("{error}"),
                     }
                 }
+                UiAction::RefreshAccount => browser.refresh_google_account(),
                 UiAction::GoogleSignIn => {
                     ui.close_overlays();
                     browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
@@ -480,6 +563,31 @@ impl App {
                     browser.google_logout();
                     browser.refresh_google_account();
                 }
+                UiAction::OpenExtension { id, popup_only } => {
+                    let popup_url = if popup_only {
+                        browser.extension_popup_url(&id)
+                    } else {
+                        None
+                    };
+                    if let Some(_url) = popup_url {
+                        // Show the extension's own action popup in the small
+                        // anchored panel, like Chrome and Brave do.
+                        ui.close_overlays();
+                        ui.extension_popup = Some(id.clone());
+                    } else if let Some(url) = browser.extension_url(&id, popup_only) {
+                        ui.close_overlays();
+                        browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
+                        match browser.create_tab(window, NewTabContent::Url(url), proxy, true) {
+                            Ok(_) => {
+                                ui.sync_to_active(browser);
+                                browser.update_history_flags();
+                                browser.focus_active();
+                                browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
+                            }
+                            Err(error) => eprintln!("{error}"),
+                        }
+                    }
+                }
                 UiAction::FocusContent => {
                     ui.editing = false;
                     browser.focus_active();
@@ -492,6 +600,17 @@ impl App {
     }
 
     fn handle_browser_event(&mut self, event: BrowserEvent) {
+        if let BrowserEvent::PageContext {
+            id,
+            title,
+            url,
+            selection,
+            text,
+        } = event
+        {
+            self.on_page_context(id, title, url, selection, text);
+            return;
+        }
         let Self {
             gl_window,
             browser: browser_opt,
@@ -724,6 +843,28 @@ impl App {
                     browser.focus_active();
                 }
             }
+            BrowserEvent::QuickNote { text } => {
+                browser.set_quick_note(&text);
+            }
+            BrowserEvent::WidgetPrefs { value } => {
+                browser.set_widget_prefs(&value);
+            }
+            BrowserEvent::OpenSettings => {
+                if let Some(gl_window) = gl_window.as_ref() {
+                    let window = gl_window.window();
+                    ui.close_overlays();
+                    browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
+                    if browser
+                        .create_tab(window, NewTabContent::Internal(InternalPage::Settings), proxy, true)
+                        .is_ok()
+                    {
+                        ui.sync_to_active(browser);
+                        browser.update_history_flags();
+                        browser.focus_active();
+                        browser.sync_layout(window, ui.chrome_height(browser), ui.side_panel_width());
+                    }
+                }
+            }
             BrowserEvent::Sync { target } => {
                 browser.sync(&target);
                 if on_internal(browser, TabKind::Settings) && !ui.editing {
@@ -762,7 +903,7 @@ impl App {
                         ui.focus_request = false;
                         ui.select_all = false;
                         ui.menu_open = false;
-                        ui.account_open = false;
+                        ui.assistant_open = false;
                         ui.extension_popup = None;
                         ui.extensions_open = true;
                         ui.ext_confirm = Some(candidate.id);
@@ -774,7 +915,7 @@ impl App {
             BrowserEvent::StoreInstallReady { id, result } => {
                 browser.finish_store_install(&id, result);
             }
-            BrowserEvent::Overlay(_) | BrowserEvent::ExtPopup { .. } => {}
+            BrowserEvent::Overlay(_) | BrowserEvent::ExtPopup { .. } | BrowserEvent::PageContext { .. } => {}
             BrowserEvent::ExtensionAddFolder => {
                 let parent = gl_window.as_ref().and_then(|window| hwnd_of(window.window()));
                 browser.add_extension_folder(parent);
@@ -1007,7 +1148,7 @@ impl App {
             self.ui.extensions_open = false;
             self.ui.ext_confirm = None;
             self.ui.menu_open = false;
-            self.ui.account_open = false;
+            self.ui.assistant_open = false;
             self.ui.editing = false;
             self.ui.omnibox = self
                 .browser
@@ -1096,6 +1237,170 @@ impl App {
             browser.reload_active();
         }
         browser.sync_layout(window, self.ui.chrome_height(browser), self.ui.side_panel_width());
+    }
+
+    /// The active page text is ready for the pending Assistant request.
+    fn on_page_context(
+        &mut self,
+        id: u64,
+        title: String,
+        url: String,
+        selection: String,
+        text: String,
+    ) {
+        let Some(pending) = self.pending_assistant.as_ref().filter(|item| item.id == id) else {
+            return;
+        };
+        let task = pending.task;
+        let question = pending.question.clone();
+        let Some(browser) = self.browser.as_ref() else {
+            return;
+        };
+        let language = browser.language;
+        let settings = browser.ai_settings();
+        let configured = settings.configured();
+        let needs_page = matches!(task, ai::Task::Summarize | ai::Task::KeyPoints | ai::Task::Translate);
+        if needs_page && text.trim().is_empty() {
+            self.pending_assistant = None;
+            self.ui.assistant_pending = false;
+            self.ui.assistant_push(
+                ui::AssistantRole::Error,
+                language.assistant_no_page().to_string(),
+                None,
+            );
+            return;
+        }
+        if !configured {
+            if needs_page && matches!(task, ai::Task::Summarize | ai::Task::KeyPoints) {
+                let digest = ai::local_digest(
+                    language,
+                    &title,
+                    &text,
+                    task == ai::Task::KeyPoints,
+                    &selection,
+                );
+                self.pending_assistant = None;
+                self.ui.assistant_pending = false;
+                match digest {
+                    Some(summary) => self.ui.assistant_push(
+                        ui::AssistantRole::Assistant,
+                        summary,
+                        Some(language.assistant_local_note().to_string()),
+                    ),
+                    None => self.ui.assistant_push(
+                        ui::AssistantRole::Error,
+                        language.assistant_too_short().to_string(),
+                        None,
+                    ),
+                }
+            } else {
+                self.pending_assistant = None;
+                self.ui.assistant_pending = false;
+                self.ui.assistant_show_key = true;
+                self.ui.focus_assistant_input();
+            }
+            if let Some(gl_window) = self.gl_window.as_ref() {
+                gl_window.window().request_redraw();
+            }
+            return;
+        }
+        let history = self.ui.assistant_history();
+        let (system, messages) = ai::build_messages(
+            language,
+            task,
+            &title,
+            &url,
+            &text,
+            &selection,
+            &question,
+            &history,
+        );
+        let job = AiJob {
+            id,
+            settings,
+            system,
+            messages,
+            language,
+        };
+        if self.ai_tx.send(job).is_err() {
+            self.pending_assistant = None;
+            self.ui.assistant_pending = false;
+            self.ui.assistant_stream_error(
+                match language {
+                    crate::i18n::Language::En => "The AI worker stopped. Restart Núcleo and try again.".to_string(),
+                    crate::i18n::Language::Es => "El proceso de IA se detuvo. Reinicia Núcleo e inténtalo de nuevo.".to_string(),
+                },
+            );
+            self.ui.focus_assistant_input();
+        }
+    }
+
+    fn handle_assistant_delta(&mut self, id: u64, delta: String) {
+        let Some(pending) = self.pending_assistant.as_ref().filter(|item| item.id == id) else {
+            return;
+        };
+        if let Ok(mut activity) = pending.activity.lock() {
+            *activity = Instant::now();
+        }
+        let task = pending.task;
+        let Some(browser) = self.browser.as_ref() else {
+            return;
+        };
+        let language = browser.language;
+        let provider = browser.ai_settings().provider_label();
+        let meta = match task {
+            ai::Task::Translate => format!("{} · {}", provider, language.assistant_translate()),
+            _ => provider,
+        };
+        self.ui.assistant_stream_delta(&delta, &meta);
+    }
+
+    fn handle_assistant_finished(&mut self, id: u64, result: Result<String, String>) {
+        let Some(pending) = self.pending_assistant.as_ref().filter(|item| item.id == id) else {
+            return;
+        };
+        let task = pending.task;
+        pending.done.store(true, Ordering::Relaxed);
+        let Some(browser) = self.browser.as_ref() else {
+            return;
+        };
+        let language = browser.language;
+        let provider = browser.ai_settings().provider_label();
+        self.pending_assistant = None;
+        self.ui.assistant_pending = false;
+        match result {
+            Ok(answer) => {
+                let meta = match task {
+                    ai::Task::Translate => {
+                        format!("{} · {}", provider, language.assistant_translate())
+                    }
+                    _ => provider,
+                };
+                self.ui.assistant_stream_finish(answer, Some(meta));
+            }
+            Err(error) => {
+                self.ui.assistant_stream_error(error);
+            }
+        }
+        self.ui.focus_assistant_input();
+    }
+
+    fn handle_assistant_timeout(&mut self, id: u64) {
+        if self.pending_assistant.as_ref().map(|item| item.id) != Some(id) {
+            return;
+        }
+        if let Some(pending) = self.pending_assistant.as_ref() {
+            pending.done.store(true, Ordering::Relaxed);
+        }
+        self.pending_assistant = None;
+        self.ui.assistant_pending = false;
+        let Some(browser) = self.browser.as_ref() else {
+            return;
+        };
+        let language = browser.language;
+        self.ui
+            .assistant_stream_error(language.assistant_timeout().to_string());
+        self.ui.focus_assistant_input();
     }
 }
 
@@ -1238,6 +1543,24 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Suggestions { query, items } => {
                 self.ui.on_suggestions(query, items);
+                if let Some(gl_window) = self.gl_window.as_ref() {
+                    gl_window.window().request_redraw();
+                }
+            }
+            UserEvent::AssistantDelta { id, delta } => {
+                self.handle_assistant_delta(id, delta);
+                if let Some(gl_window) = self.gl_window.as_ref() {
+                    gl_window.window().request_redraw();
+                }
+            }
+            UserEvent::AssistantFinished { id, result } => {
+                self.handle_assistant_finished(id, result);
+                if let Some(gl_window) = self.gl_window.as_ref() {
+                    gl_window.window().request_redraw();
+                }
+            }
+            UserEvent::AssistantTimeout { id } => {
+                self.handle_assistant_timeout(id);
                 if let Some(gl_window) = self.gl_window.as_ref() {
                     gl_window.window().request_redraw();
                 }

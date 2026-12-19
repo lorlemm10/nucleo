@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -694,11 +695,15 @@ fn unpack_crx(bytes: &[u8], stem: &str) -> Result<PathBuf, String> {
         let _ = std::fs::remove_dir_all(&destination);
         return Err(error.to_string());
     }
+    // CREATE_NO_WINDOW keeps the console extractor (`tar.exe`) from opening a
+    // black console window while the extension unpacks in the background.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let status = Command::new(system_tar())
         .arg("-xf")
         .arg(&temporary_zip)
         .arg("-C")
         .arg(&destination)
+        .creation_flags(CREATE_NO_WINDOW)
         .status();
     let _ = std::fs::remove_file(&temporary_zip);
     match status {
@@ -860,7 +865,10 @@ pub fn prepare_store_crx(store: Store, id: &str) -> Result<PreparedExtension, St
 /// and sends the store's own "Add to Chrome" / "Get" button to Núcleo's
 /// installer instead of the store download that fails inside WebView2.
 pub fn store_dom_script(language: Language) -> String {
-    STORE_DOM_SCRIPT.replace("%%INSTALLING%%", &crate::pages::json_string(language.store_installing()))
+    STORE_DOM_SCRIPT
+        .replace("%%INSTALLING%%", &crate::pages::json_string(language.store_installing()))
+        .replace("%%INSTALL%%", &crate::pages::json_string(language.store_install_button()))
+        .replace("%%INSTALLED%%", &crate::pages::json_string(language.extensions_installed()))
 }
 
 /// JavaScript that shows a toast on a store page (used after installing).
@@ -880,6 +888,8 @@ const STORE_DOM_SCRIPT: &str = r#"(function () {
       || (host === 'microsoftedge.microsoft.com' && location.pathname.indexOf('/addons') === 0);
     if (!isStore) return;
     var INSTALLING = %%INSTALLING%%;
+    var INSTALL_LABEL = %%INSTALL%%;
+    var INSTALLED_LABEL = %%INSTALLED%%;
     function storeId() {
       var parts = location.pathname.split('/').filter(Boolean);
       for (var i = parts.length - 1; i >= 0; i--) {
@@ -893,12 +903,19 @@ const STORE_DOM_SCRIPT: &str = r#"(function () {
       if (!el) {
         el = document.createElement('div');
         el.id = 'nucleo-store-toast';
-        el.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147483647;max-width:440px;background:#141a26;color:#f1f5fa;border:1px solid #2a3446;border-radius:10px;padding:10px 14px;font:13px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.45);transition:opacity .25s;';
+        el.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147483647;max-width:440px;background:#292A2D;color:#E8EAED;border:1px solid #3C4043;border-radius:10px;padding:10px 14px;font:13px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.45);transition:opacity .25s;';
         document.documentElement.appendChild(el);
       }
       el.textContent = text;
-      el.style.borderColor = isError ? '#e9653b' : '#2a3446';
+      el.style.borderColor = isError ? '#F28B82' : '#3C4043';
       el.style.opacity = '1';
+      var installBtn = document.getElementById('nucleo-store-install');
+      if (installBtn && installBtn.disabled) {
+        installBtn.disabled = false;
+        installBtn.style.opacity = '1';
+        installBtn.style.cursor = 'pointer';
+        installBtn.textContent = INSTALL_LABEL;
+      }
       clearTimeout(window.__nucleoStoreToastTimer);
       window.__nucleoStoreToastTimer = setTimeout(function () { el.style.opacity = '0'; }, isError ? 6000 : 3500);
     }
@@ -933,11 +950,49 @@ const STORE_DOM_SCRIPT: &str = r#"(function () {
         el = (el.parentNode && el.parentNode.host) ? el.parentNode.host : el.parentNode;
       }
     }
+    function hidePromoFrames() {
+      // The store shows a "Choose Chrome" promo inside an iframe that sits on
+      // top of the "Add to Chrome" button. The frame has no readable text from
+      // this page, so hide every sizable frame that overlaps an install button
+      // or floats at the top right of the page.
+      var buttons = deepAll('button, a, [role="button"]');
+      var targets = [];
+      for (var i = 0; i < buttons.length; i++) {
+        if (installRe.test(cleanLabel(buttons[i]))) {
+          var br = buttons[i].getBoundingClientRect();
+          if (br.width > 0 && br.height > 0) targets.push(br);
+        }
+      }
+      var frames = deepAll('iframe');
+      for (var j = 0; j < frames.length; j++) {
+        var frame = frames[j];
+        var r = frame.getBoundingClientRect();
+        if (r.width < 120 || r.height < 40) continue;
+        var overlaps = false;
+        for (var k = 0; k < targets.length; k++) {
+          var t = targets[k];
+          if (r.left < t.right + 28 && r.right > t.left - 28 && r.top < t.bottom + 28 && r.bottom > t.top - 28) {
+            overlaps = true;
+            break;
+          }
+        }
+        var nearTop = r.top < 160 && r.right > window.innerWidth * 0.45 && r.width <= 760 && r.height <= 460;
+        var blankFrame = !frame.src || frame.src === 'about:blank';
+        if (overlaps || (nearTop && (frame.getAttribute('role') === 'presentation' || blankFrame))) {
+          frame.style.display = 'none';
+          frame.style.pointerEvents = 'none';
+          if (frame.dataset) frame.dataset.nucleoHidden = '1';
+        }
+      }
+    }
+    function cleanLabel(el) {
+      return textOf(el).replace(/[\u200b-\u200f\u2060\ufeff]/g, '').trim();
+    }
     function hidePromo() {
       var buttons = deepAll('button, a, [role="button"]');
       for (var i = 0; i < buttons.length; i++) {
         var el = buttons[i];
-        var label = textOf(el);
+        var label = cleanLabel(el);
         if (/(don['\u2019]?t use chrome|no usar chrome|no, gracias|no gracias)/i.test(label)) {
           if (!el.dataset || !el.dataset.nucleoDismissed) {
             if (el.dataset) el.dataset.nucleoDismissed = '1';
@@ -978,34 +1033,82 @@ const STORE_DOM_SCRIPT: &str = r#"(function () {
       }
     }
     function markButtons() {
-      var buttons = deepAll('button, a');
+      var buttons = deepAll('button, a, [role="button"]');
       for (var i = 0; i < buttons.length; i++) {
         var el = buttons[i];
-        var label = textOf(el);
-        if (/^(add to chrome|add to edge|a\u00f1adir a chrome|agregar a chrome|a\u00f1adir a edge|agregar a edge|get|obtener)$/i.test(label)) {
-          if (!el.dataset.nucleoInstall) {
+        if (installRe.test(cleanLabel(el))) {
+          if (el.dataset && !el.dataset.nucleoInstall) {
             el.dataset.nucleoInstall = '1';
             el.title = 'Install in N\u00facleo';
           }
         }
       }
     }
-    function refresh() {
-      try { hidePromo(); markButtons(); } catch (_) {}
+    var installRe = /^(add to chrome|add to edge|a\u00f1adir a chrome|agregar a chrome|a\u00f1adir a edge|agregar a edge|install in n\u00facleo|instalar en n\u00facleo|get|obtener|install|instalar)$/i;
+    var removeRe = /^(remove from chrome|remove from edge|quitar de chrome|quitar de edge|eliminar de chrome|eliminar de edge|uninstall|desinstalar)$/i;
+    // A dedicated "Install in Núcleo" pill lives outside the store's own DOM.
+    // It works on the very first click even while the store is still loading
+    // or a promo frame covers the native button.
+    function ensureButton() {
+      var id = storeId();
+      var existing = document.getElementById('nucleo-store-install');
+      if (!id) {
+        if (existing) existing.remove();
+        return;
+      }
+      var installed = false;
+      var buttons = deepAll('button, a, [role="button"], cr-button');
+      for (var i = 0; i < buttons.length; i++) {
+        if (removeRe.test(cleanLabel(buttons[i]))) { installed = true; break; }
+      }
+      if (installed) {
+        if (existing) existing.remove();
+        return;
+      }
+      if (!existing) {
+        existing = document.createElement('button');
+        existing.id = 'nucleo-store-install';
+        existing.type = 'button';
+        existing.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483646;display:inline-flex;align-items:center;gap:8px;height:42px;padding:0 18px;border:0;border-radius:999px;background:#8AB4F8;color:#202124;font:600 13.5px "Segoe UI",system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);cursor:pointer;';
+        existing.addEventListener('click', function (event) {
+          blockEvent(event);
+          var current = storeId();
+          if (!current) return;
+          existing.disabled = true;
+          existing.style.opacity = '.78';
+          existing.style.cursor = 'default';
+          existing.textContent = INSTALLING;
+          toast(INSTALLING, false);
+          setTimeout(function () {
+            if (existing.disabled && existing.isConnected) {
+              existing.disabled = false;
+              existing.style.opacity = '1';
+              existing.style.cursor = 'pointer';
+              existing.textContent = INSTALL_LABEL;
+            }
+          }, 45000);
+          try { window.ipc.postMessage('store-install:' + current); } catch (_) {}
+        });
+        var parent = document.body || document.documentElement;
+        if (parent) parent.appendChild(existing);
+      }
+      if (!existing.disabled) existing.textContent = INSTALL_LABEL;
+      existing.setAttribute('aria-label', existing.textContent);
     }
-    var installRe = /^(add to chrome|add to edge|a\u00f1adir a chrome|agregar a chrome|a\u00f1adir a edge|agregar a edge|get|obtener)$/i;
-    var removeRe = /^(remove from chrome|remove from edge|quitar de chrome|quitar de edge|eliminar de chrome|eliminar de edge)$/i;
+    function refresh() {
+      try { hidePromo(); hidePromoFrames(); markButtons(); ensureButton(); } catch (_) {}
+    }
     // Find the store button under an event. The store opens its own tabs or
     // dialogs from window-level listeners, so interception happens in the
     // window capture phase before the page sees the event.
     function storeAction(event) {
       var path = event.composedPath ? event.composedPath() : [event.target];
-      for (var i = 0; i < path.length; i++) {
+      for (var i = 0; i < path.length && i < 12; i++) {
         var el = path[i];
         if (!el || !el.tagName) continue;
-        var tag = el.tagName.toLowerCase();
-        if (tag !== 'button' && tag !== 'a' && el.getAttribute('role') !== 'button') continue;
-        var label = textOf(el);
+        if (el.id === 'nucleo-store-install') continue;
+        var label = cleanLabel(el);
+        if (label.length > 60) continue;
         if (installRe.test(label)) return 'install';
         if (removeRe.test(label)) return 'remove';
       }
@@ -1055,8 +1158,17 @@ const STORE_DOM_SCRIPT: &str = r#"(function () {
         observer.observe(document.documentElement, { childList: true, subtree: true });
       }
       refresh();
+      setTimeout(refresh, 300);
       setTimeout(refresh, 800);
       setTimeout(refresh, 2000);
+      window.addEventListener('popstate', schedule);
+      window.addEventListener('hashchange', schedule);
+      try {
+        var pushState = history.pushState;
+        var replaceState = history.replaceState;
+        if (typeof pushState === 'function') history.pushState = function () { var r = pushState.apply(this, arguments); schedule(); return r; };
+        if (typeof replaceState === 'function') history.replaceState = function () { var r = replaceState.apply(this, arguments); schedule(); return r; };
+      } catch (_) {}
     }
     if (document.documentElement) start();
     else document.addEventListener('DOMContentLoaded', start, { once: true });

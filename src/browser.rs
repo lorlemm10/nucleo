@@ -17,6 +17,7 @@ use url::Url;
 use crate::UserEvent;
 use crate::account;
 use crate::adblock;
+use crate::ai;
 use crate::bookmarks::{BookmarkEntry, Bookmarks};
 use crate::config::{self, Config, PageTheme};
 use crate::dialogs;
@@ -44,7 +45,7 @@ const EXT_POPUP_DEFAULT_HEIGHT: f32 = 420.0;
 /// Gap between the toolbar and a floating menu or extension panel.
 const FLOATING_TOP_GAP: f32 = 8.0;
 
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 
 const INIT_SCRIPT: &str = r#"
 (function () {
@@ -121,6 +122,9 @@ pub enum BrowserEvent {
     SetHardwareAcceleration { enabled: bool },
     SetAdblock { enabled: bool },
     SetPageTheme { theme: PageTheme },
+    QuickNote { text: String },
+    WidgetPrefs { value: String },
+    OpenSettings,
     VaultDeleteLogin { id: u64 },
     VaultDeletePersonal { id: u64 },
     VaultClear,
@@ -137,6 +141,14 @@ pub enum BrowserEvent {
     StoreInstallReady {
         id: String,
         result: Result<extensions::PreparedExtension, String>,
+    },
+    /// Text and selection extracted from the active page for the Assistant.
+    PageContext {
+        id: u64,
+        title: String,
+        url: String,
+        selection: String,
+        text: String,
     },
     /// A message from the floating menu layer (suggestions or extensions popup).
     Overlay(String),
@@ -318,10 +330,14 @@ fn raise_hwnd(hwnd: isize) {
 /// Extra Chromium switches for WebView2: less background work, one renderer
 /// process per site and software rendering when hardware acceleration is off.
 fn browser_arguments(hardware_acceleration: bool) -> String {
+    // Keep the Widevine CDM reachable: disabling component updates or
+    // background networking stops the runtime from loading its DRM module,
+    // which breaks protected players such as Spotify. Also allow media to
+    // start without an extra gesture inside embedded pages.
     let mut args = String::from(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-         --disable-background-networking --disable-component-update --disable-sync \
-         --no-first-run --no-default-browser-check --process-per-site",
+         --no-first-run --no-default-browser-check --process-per-site \
+         --autoplay-policy=no-user-gesture-required",
     );
     if !hardware_acceleration {
         args.push_str(" --disable-gpu");
@@ -390,8 +406,15 @@ pub struct Browser {
     pinned_extensions: Vec<String>,
     extensions_cache: Vec<ExtensionInfo>,
     extensions_error: Option<String>,
+    ai_api_key: String,
+    ai_model: String,
+    ai_base_url: String,
     google_linked: bool,
     start_background: String,
+    /// Text of the New Tab quick-note widget (saved to `quick_note.txt`).
+    quick_note: String,
+    /// Comma-separated ids of the Bento widgets shown on the start page.
+    widget_prefs: String,
     background_notice: Option<String>,
     settings_tab: SettingsTab,
     last_sync: Vec<SyncReport>,
@@ -444,8 +467,13 @@ impl Browser {
             pinned_extensions: config.pinned_extensions.clone(),
             extensions_cache: Vec::new(),
             extensions_error: None,
+            ai_api_key: config.ai_api_key.clone(),
+            ai_model: config.ai_model.clone(),
+            ai_base_url: config.ai_base_url.clone(),
             google_linked: false,
             start_background: config.start_background.clone(),
+            quick_note: load_quick_note(),
+            widget_prefs: load_widget_prefs(),
             background_notice: None,
             settings_tab: SettingsTab::General,
             last_sync: Vec::new(),
@@ -514,6 +542,9 @@ impl Browser {
             start_background: self.start_background.clone(),
             page_theme: self.page_theme,
             pinned_extensions: self.pinned_extensions.clone(),
+            ai_api_key: self.ai_api_key.clone(),
+            ai_model: self.ai_model.clone(),
+            ai_base_url: self.ai_base_url.clone(),
         }
     }
 
@@ -521,8 +552,64 @@ impl Browser {
         self.page_theme
     }
 
-    pub fn google_linked(&self) -> bool {
-        self.google_linked
+    /// Resolved Assistant settings (saved values plus environment fallbacks).
+    pub fn ai_settings(&self) -> ai::AiSettings {
+        ai::AiSettings::resolve(
+            &self.ai_api_key,
+            &self.ai_model,
+            &self.ai_base_url,
+        )
+    }
+
+    pub fn set_ai_key(&mut self, key: &str) {
+        self.ai_api_key = key.trim().to_string();
+    }
+
+    /// Extract the visible text (and selection) of the active web page. The
+    /// result arrives as [`BrowserEvent::PageContext`].
+    pub fn request_page_context(&self, id: u64) {
+        let proxy = self.proxy.clone();
+        let send_empty = |proxy: &EventLoopProxy<UserEvent>| {
+            let _ = proxy.send_event(UserEvent::Browser(BrowserEvent::PageContext {
+                id,
+                title: String::new(),
+                url: String::new(),
+                selection: String::new(),
+                text: String::new(),
+            }));
+        };
+        let Some(tab) = self.active_tab() else {
+            send_empty(&proxy);
+            return;
+        };
+        if tab.kind != TabKind::Web {
+            send_empty(&proxy);
+            return;
+        }
+        let fallback_proxy = proxy.clone();
+        let result = tab.webview.evaluate_script_with_callback(
+            ai::PAGE_TEXT_SCRIPT,
+            move |raw| {
+                let cleaned = raw.trim().trim_matches('"');
+                let decoded = crate::base64::decode(cleaned)
+                    .and_then(|bytes| String::from_utf8(bytes).ok());
+                let mut parts = decoded.as_deref().unwrap_or("").splitn(4, '\u{1}');
+                let title = parts.next().unwrap_or("").trim().to_string();
+                let url = parts.next().unwrap_or("").trim().to_string();
+                let selection = parts.next().unwrap_or("").trim().to_string();
+                let text = parts.next().unwrap_or("").trim().to_string();
+                let _ = proxy.send_event(UserEvent::Browser(BrowserEvent::PageContext {
+                    id,
+                    title,
+                    url,
+                    selection,
+                    text,
+                }));
+            },
+        );
+        if result.is_err() {
+            send_empty(&fallback_proxy);
+        }
     }
 
     pub fn history_entries(&self) -> &[HistoryEntry] {
@@ -565,6 +652,47 @@ impl Browser {
     /// Number of requests blocked by the native ad blocker in this session.
     pub fn blocked_count(&self) -> u64 {
         self.blocked.load(Ordering::Relaxed)
+    }
+
+    /// Save the quick note typed in the New Tab Bento widget.
+    pub fn set_quick_note(&mut self, text: &str) {
+        let value: String = text.chars().take(1500).collect();
+        if self.quick_note == value {
+            return;
+        }
+        self.quick_note = value;
+        if let Some(path) = config::data_file("quick_note.txt") {
+            let _ = std::fs::write(path, &self.quick_note);
+        }
+    }
+
+    /// Save which Bento widgets are visible on the New Tab page.
+    pub fn set_widget_prefs(&mut self, value: &str) {
+        let mut seen: Vec<&str> = Vec::new();
+        for part in value.split(',') {
+            let part = part.trim().to_ascii_lowercase();
+            let name = match part.as_str() {
+                "apps" => "apps",
+                "note" => "note",
+                "privacy" => "privacy",
+                _ => continue,
+            };
+            if !seen.contains(&name) {
+                seen.push(name);
+            }
+        }
+        let normalized = if seen.is_empty() {
+            "none".to_string()
+        } else {
+            seen.join(",")
+        };
+        if self.widget_prefs == normalized {
+            return;
+        }
+        self.widget_prefs = normalized;
+        if let Some(path) = config::data_file("widgets.txt") {
+            let _ = std::fs::write(path, &self.widget_prefs);
+        }
     }
 
     fn rect_for(window: &Window, chrome_height: f32, right_inset: f32) -> Rect {
@@ -626,6 +754,10 @@ impl Browser {
                 self.language,
                 &self.start_background,
                 self.background_notice.as_deref(),
+                self.blocked_count(),
+                self.adblock_enabled,
+                &self.quick_note,
+                &self.widget_prefs,
             ),
             TabKind::History => pages::history_html(self.language, &self.history),
             TabKind::Downloads => pages::downloads_html(self.language, &self.downloads),
@@ -874,6 +1006,16 @@ impl Browser {
                         Some(BrowserEvent::BackgroundPhoto)
                     } else if message == "bg-reset" {
                         Some(BrowserEvent::BackgroundReset)
+                    } else if message == "settings" {
+                        Some(BrowserEvent::OpenSettings)
+                    } else if let Some(text) = message.strip_prefix("note:") {
+                        Some(BrowserEvent::QuickNote {
+                            text: text.to_string(),
+                        })
+                    } else if let Some(value) = message.strip_prefix("widgets:") {
+                        Some(BrowserEvent::WidgetPrefs {
+                            value: value.to_string(),
+                        })
                     } else if let Some(value) = message.strip_prefix("sync:") {
                         Some(BrowserEvent::Sync {
                             target: value.to_string(),
@@ -1239,6 +1381,10 @@ impl Browser {
             self.language,
             &self.start_background,
             self.background_notice.as_deref(),
+            self.blocked_count(),
+            self.adblock_enabled,
+            &self.quick_note,
+            &self.widget_prefs,
         )
         .replace("%%IPC_TOKEN%%", &self.ipc_token);
         let title = self.language.new_tab().to_string();
@@ -1369,7 +1515,9 @@ impl Browser {
         }
         match self.active_tab().map(|tab| tab.kind) {
             Some(TabKind::Web) => self.reload_active(),
-            Some(TabKind::Settings) => self.reload_internal(&[TabKind::Settings]),
+            Some(TabKind::Settings) | Some(TabKind::Start) => {
+                self.reload_internal(&[TabKind::Settings, TabKind::Start])
+            }
             _ => {}
         }
     }
@@ -1409,7 +1557,9 @@ impl Browser {
         }
         match self.active_tab().map(|tab| tab.kind) {
             Some(TabKind::Web) => self.reload_active(),
-            Some(TabKind::Settings) => self.reload_internal(&[TabKind::Settings]),
+            Some(TabKind::Settings) | Some(TabKind::Start) => {
+                self.reload_internal(&[TabKind::Settings, TabKind::Start])
+            }
             _ => {}
         }
     }
@@ -2349,6 +2499,10 @@ impl Browser {
     }
 
     // ── Google account ───────────────────────────────────────────────────────
+    pub fn google_linked(&self) -> bool {
+        self.google_linked
+    }
+
     pub fn refresh_google_account(&mut self) {
         let raw = self
             .tabs
@@ -2622,6 +2776,45 @@ impl Browser {
             self.reload_internal(&[TabKind::Downloads]);
         }
         changed
+    }
+}
+
+fn load_quick_note() -> String {
+    config::data_file("quick_note.txt")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| text.chars().take(1500).collect())
+        .unwrap_or_default()
+}
+
+fn load_widget_prefs() -> String {
+    let value = config::data_file("widgets.txt")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let all = "apps,note,privacy";
+    if value.is_empty() {
+        return String::new();
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim().to_ascii_lowercase();
+        let name = match part.as_str() {
+            "apps" => "apps",
+            "note" => "note",
+            "privacy" => "privacy",
+            _ => continue,
+        };
+        if !seen.contains(&name) {
+            seen.push(name);
+        }
+    }
+    if seen.is_empty() {
+        "none".to_string()
+    } else if seen.len() == 3 && all.split(',').all(|name| seen.contains(&name)) {
+        String::new()
+    } else {
+        seen.join(",")
     }
 }
 

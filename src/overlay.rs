@@ -190,131 +190,133 @@ pub const MENU_HTML: &str = r##"<!doctype html>
   html, body {
     margin: 0; padding: 0; background: transparent; overflow: hidden;
     font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-    color: #f1f5fa; -webkit-font-smoothing: antialiased;
+    color: #E8EAED; -webkit-font-smoothing: antialiased;
     user-select: none; cursor: default;
   }
-  #root { width: 100%; }
+  #root { width: 100%; padding: 0 0 6px; }
   .card {
-    width: 100%; background: #101620; border: 1px solid #263144;
-    border-radius: 13px; padding: 5px; overflow: hidden;
+    width: 100%; background: #292A2D; border: 1px solid #3C4043;
+    border-radius: 14px; padding: 6px; overflow: hidden;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, .55), 0 1px 3px rgba(0, 0, 0, .35);
   }
   .card.ext { padding: 10px 12px 10px; }
   .row {
     display: flex; align-items: center; gap: 12px; height: 46px;
-    padding: 0 12px; border-radius: 8px; cursor: pointer;
+    padding: 0 12px; border-radius: 10px; cursor: pointer;
   }
-  .row:hover { background: #1a2233; }
-  .row.sel { background: #212a3a; }
+  .row:hover { background: #35363A; }
+  .row.sel { background: #3C4043; }
   .row .ico { flex: 0 0 18px; width: 18px; height: 18px; display: grid; place-items: center; }
   .row .ico svg { width: 17px; height: 17px; }
   .row .txt { min-width: 0; flex: 1 1 auto; }
   .row .t {
-    font-size: 13px; font-weight: 600; color: #f1f5fa;
+    font-size: 13px; font-weight: 600; color: #E8EAED;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .row .s {
-    margin-top: 1px; font-size: 11.5px; color: #7f8ea5;
+    margin-top: 1px; font-size: 11.5px; color: #9AA0A6;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .row.one .t { font-size: 13.5px; font-weight: 400; }
 
   .head { display: flex; align-items: center; height: 32px; margin-bottom: 2px; }
-  .head .title { flex: 1; font-size: 15px; font-weight: 600; color: #f1f5fa; }
+  .head .title { flex: 1; font-size: 15px; font-weight: 600; color: #E8EAED; }
   .iconbtn {
-    width: 26px; height: 26px; border: 0; border-radius: 7px; padding: 0;
-    background: transparent; color: #9aa6b8; display: grid; place-items: center;
+    width: 26px; height: 26px; border: 0; border-radius: 8px; padding: 0;
+    background: transparent; color: #9AA0A6; display: grid; place-items: center;
     cursor: pointer; flex: 0 0 auto;
   }
   .iconbtn svg { width: 15px; height: 15px; }
-  .iconbtn:hover { background: #212a3a; color: #f1f5fa; }
-  .iconbtn.active { background: rgba(233, 101, 59, .28); color: #f47a52; }
-  .iconbtn.danger:hover { background: rgba(233, 101, 59, .22); color: #ffb4a4; }
+  .iconbtn:hover { background: #35363A; color: #E8EAED; }
+  .iconbtn.active { background: rgba(138, 180, 248, .16); color: #8AB4F8; }
+  .iconbtn.danger:hover { background: rgba(242, 139, 130, .14); color: #F28B82; }
   .iconbtn:disabled { opacity: .35; cursor: default; background: transparent; }
   .xbtn { margin-left: auto; }
 
   .notice {
     margin: 4px 0 8px; padding: 8px 10px; border-radius: 9px; font-size: 11.5px;
     line-height: 1.4; word-break: break-word;
-    background: rgba(62, 207, 142, .09); color: #a7f3d0;
+    background: rgba(129, 201, 149, .14); color: #81C995; border: 1px solid rgba(129, 201, 149, .30);
   }
-  .notice.error { background: rgba(233, 101, 59, .12); color: #ffb4a4; }
+  .notice.error { background: rgba(242, 139, 130, .14); color: #F28B82; border-color: rgba(242, 139, 130, .35); }
 
   .store {
     display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 10px;
-    border-radius: 11px; background: #151c29; border: 1px solid rgba(233, 101, 59, .5);
+    border-radius: 12px; background: #202124; border: 1px solid rgba(138, 180, 248, .28);
     margin-bottom: 8px;
   }
   .store .ic {
     flex: 0 0 28px; width: 28px; height: 28px; border-radius: 50%;
     display: grid; place-items: center;
-    background: rgba(233, 101, 59, .26); color: #f47a52;
+    background: rgba(138, 180, 248, .14); color: #8AB4F8;
   }
   .store .ic svg { width: 15px; height: 15px; }
   .store .meta { flex: 1 1 auto; min-width: 0; }
   .store .name {
-    font-size: 12.5px; font-weight: 600; color: #f1f5fa;
+    font-size: 12.5px; font-weight: 600; color: #E8EAED;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .store .id {
-    margin-top: 1px; font-size: 10.5px; color: #68768a;
+    margin-top: 1px; font-size: 10.5px; color: #9AA0A6;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .pillbtn {
-    height: 28px; padding: 0 12px; border: 0; border-radius: 8px;
-    background: #e9653b; color: #fff; font: inherit; font-size: 11.5px;
+    height: 28px; padding: 0 12px; border: 0; border-radius: 9px;
+    background: #8AB4F8; color: #202124; font: inherit; font-size: 11.5px;
     font-weight: 600; cursor: pointer; flex: 0 0 auto;
   }
-  .pillbtn:hover { background: #f47a52; }
-  .pillbtn:disabled { opacity: .7; cursor: default; }
+  .pillbtn:hover { background: #A8C7FA; }
+  .pillbtn:disabled { opacity: .6; cursor: default; }
   .installed {
-    height: 28px; padding: 0 10px; border-radius: 8px; display: inline-flex;
+    height: 28px; padding: 0 10px; border-radius: 9px; display: inline-flex;
     align-items: center; font-size: 11.5px; font-weight: 600; flex: 0 0 auto;
-    background: rgba(62, 207, 142, .12); color: #7ee2b8;
-    border: 1px solid rgba(62, 207, 142, .35);
+    background: rgba(129, 201, 149, .14); color: #81C995;
+    border: 1px solid rgba(129, 201, 149, .30);
   }
 
   .extrow {
     display: flex; align-items: center; gap: 9px; height: 40px; padding: 0 6px 0 8px;
-    margin-bottom: 4px; border-radius: 9px; background: #131a26; cursor: pointer;
+    margin-bottom: 4px; border-radius: 10px; background: #35363A; cursor: pointer;
+    border: 1px solid #3C4043;
   }
-  .extrow:hover { background: #212a3a; }
-  .extrow.off .name { color: #9aa6b8; }
+  .extrow:hover { background: #3C4043; }
+  .extrow.off .name { color: #9AA0A6; }
   .extrow .avatar {
     flex: 0 0 24px; width: 24px; height: 24px; border-radius: 50%;
     display: grid; place-items: center; font-size: 11.5px; font-weight: 700;
-    color: #fff; background: #b8583c;
+    color: #202124; background: #8AB4F8;
   }
-  .extrow.off .avatar { background: #2c3648; color: #9aa6b8; }
+  .extrow.off .avatar { background: #5F6368; color: #9AA0A6; }
   .extrow .name {
-    flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 600; color: #f1f5fa;
+    flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 600; color: #E8EAED;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .extrow .acts { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
 
-  .empty { height: 44px; display: flex; align-items: center; padding: 0 2px; font-size: 12px; color: #9aa6b8; }
-  .more { margin: 2px 0 2px 4px; font-size: 11px; color: #68768a; }
-  .divider { height: 1px; margin: 8px 0 6px; background: #1c2636; }
+  .empty { height: 44px; display: flex; align-items: center; padding: 0 2px; font-size: 12px; color: #9AA0A6; }
+  .more { margin: 2px 0 2px 4px; font-size: 11px; color: #80868B; }
+  .divider { height: 1px; margin: 8px 0 6px; background: #3C4043; }
   .manage {
     display: flex; align-items: center; gap: 8px; width: 100%; height: 38px;
     padding: 0 8px; border: 0; border-radius: 10px; background: transparent;
-    color: #dee6f1; font: inherit; font-size: 13px; cursor: pointer; text-align: left;
+    color: #BDC1C6; font: inherit; font-size: 13px; cursor: pointer; text-align: left;
   }
-  .manage:hover { background: #212a3a; color: #fff; }
-  .manage svg { width: 16px; height: 16px; color: #9aa6b8; flex: 0 0 auto; }
-  .manage:hover svg { color: #f1f5fa; }
+  .manage:hover { background: #35363A; color: #E8EAED; }
+  .manage svg { width: 16px; height: 16px; color: #9AA0A6; flex: 0 0 auto; }
+  .manage:hover svg { color: #8AB4F8; }
 
   .confirm { padding: 2px 4px 4px; }
-  .confirm .ctitle { font-size: 14.5px; font-weight: 600; color: #f1f5fa; line-height: 1.35; }
-  .confirm .ctext { margin-top: 7px; font-size: 12.5px; line-height: 1.5; color: #9aa6b8; }
+  .confirm .ctitle { font-size: 14.5px; font-weight: 600; color: #E8EAED; line-height: 1.35; }
+  .confirm .ctext { margin-top: 7px; font-size: 12.5px; line-height: 1.5; color: #9AA0A6; }
   .confirm .cactions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   .cbtn {
     height: 32px; padding: 0 13px; border-radius: 9px; font: inherit;
     font-size: 12.5px; font-weight: 600; cursor: pointer;
-    border: 1px solid #2a3446; background: #151c29; color: #dee6f1;
+    border: 1px solid #3C4043; background: #292A2D; color: #BDC1C6;
   }
-  .cbtn:hover { background: #212a3a; border-color: #3a475e; color: #fff; }
-  .cbtn.danger { border-color: rgba(233, 101, 59, .45); background: rgba(233, 101, 59, .14); color: #ffb4a4; }
-  .cbtn.danger:hover { background: rgba(233, 101, 59, .28); color: #ffd0c5; }
+  .cbtn:hover { background: #35363A; border-color: #5F6368; color: #E8EAED; }
+  .cbtn.danger { border-color: rgba(242, 139, 130, .40); background: rgba(242, 139, 130, .12); color: #F28B82; }
+  .cbtn.danger:hover { background: rgba(242, 139, 130, .20); color: #F28B82; }
 </style></head>
 <body><div id="root"></div><script>
 (function () {
@@ -323,10 +325,10 @@ pub const MENU_HTML: &str = r##"<!doctype html>
   var lastHover = -1;
   function ipc(message) { try { window.ipc.postMessage(message); } catch (_) {} }
   var ICONS = {
-    history: '<svg viewBox="0 0 24 24" fill="none" stroke="#9aa6b8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>',
-    bookmark: '<svg viewBox="0 0 24 24" fill="none" stroke="#7fb3ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5h11a1 1 0 0 1 1 1v16l-6.5-4.2L5.5 20.5v-16a1 1 0 0 1 1-1Z"/></svg>',
-    search: '<svg viewBox="0 0 24 24" fill="none" stroke="#f47a52" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4.5v4h4"/><path d="M12 8v4.2l2.8 1.7"/></svg>',
-    google: '<svg viewBox="0 0 24 24" fill="none" stroke="#8ab4f8" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>',
+    history: '<svg viewBox="0 0 24 24" fill="none" stroke="#9AA0A6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>',
+    bookmark: '<svg viewBox="0 0 24 24" fill="none" stroke="#8AB4F8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5h11a1 1 0 0 1 1 1v16l-6.5-4.2L5.5 20.5v-16a1 1 0 0 1 1-1Z"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="#F28B82" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4.5v4h4"/><path d="M12 8v4.2l2.8 1.7"/></svg>',
+    google: '<svg viewBox="0 0 24 24" fill="none" stroke="#8AB4F8" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>',
     puzzle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 4.5a2 2 0 0 1 4 0v1h3a1.5 1.5 0 0 1 1.5 1.5v3h1a2 2 0 0 1 0 4h-1v3a1.5 1.5 0 0 1-1.5 1.5h-3.2v-1a2 2 0 0 0-4 0v1H6A1.5 1.5 0 0 1 4.5 17v-3h1a2 2 0 0 0 0-4h-1V7A1.5 1.5 0 0 1 6 5.5h3.5v-1Z"/></svg>',
     pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.5h6l-.8 5 2.8 2.8v1.7h-10v-1.7L9.8 9.5 9 4.5Z"/><path d="M12 14v5.5"/></svg>',
     gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.7 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.7h.01A1.7 1.7 0 0 0 10.04 3.14V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01c.25.6.82 1.01 1.47 1.02H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03Z"/></svg>',

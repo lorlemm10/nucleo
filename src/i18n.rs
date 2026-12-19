@@ -147,29 +147,29 @@ impl Language {
     // ── Start page ───────────────────────────────────────────────────────────
     pub fn start_eyebrow(self) -> &'static str {
         match self {
-            Language::En => "Lightweight browser",
-            Language::Es => "Navegador ligero",
+            Language::En => "Núcleo AI",
+            Language::Es => "Núcleo IA",
         }
     }
 
     pub fn start_headline_first(self) -> &'static str {
         match self {
-            Language::En => "Arrive first.",
-            Language::Es => "Llega antes.",
+            Language::En => "Ask anything.",
+            Language::Es => "Pregunta lo que quieras.",
         }
     }
 
     pub fn start_headline_second(self) -> &'static str {
         match self {
-            Language::En => "Search without noise.",
-            Language::Es => "Busca sin ruido.",
+            Language::En => "Find it faster.",
+            Language::Es => "Encuéntralo más rápido.",
         }
     }
 
     pub fn start_sub(self) -> &'static str {
         match self {
-            Language::En => "Two engines, one bar and zero distractions. Start typing or choose who searches for you today.",
-            Language::Es => "Dos motores, una barra y cero distracciones. Empieza a escribir o elige con quién quieres buscar hoy.",
+            Language::En => "Search the web or start with a question. Núcleo keeps ads and trackers out of your way.",
+            Language::Es => "Busca en la web o empieza con una pregunta. Núcleo mantiene anuncios y rastreadores fuera de tu camino.",
         }
     }
 
@@ -238,8 +238,375 @@ impl Language {
 
     pub fn start_apps_title(self) -> &'static str {
         match self {
-            Language::En => "Most used apps",
-            Language::Es => "Apps más usadas",
+            Language::En => "Quick access",
+            Language::Es => "Accesos rápidos",
+        }
+    }
+
+    // ── New Tab Bento widgets and icon rail ──────────────────────────────────
+    pub fn start_note_title(self) -> &'static str {
+        match self {
+            Language::En => "Quick note",
+            Language::Es => "Nota rápida",
+        }
+    }
+
+    pub fn start_note_placeholder(self) -> &'static str {
+        match self {
+            Language::En => "New note...",
+            Language::Es => "Nueva nota...",
+        }
+    }
+
+    pub fn start_note_saved(self) -> &'static str {
+        match self {
+            Language::En => "Saved",
+            Language::Es => "Guardado",
+        }
+    }
+
+    pub fn start_privacy_title(self) -> &'static str {
+        match self {
+            Language::En => "Privacy",
+            Language::Es => "Privacidad",
+        }
+    }
+
+    pub fn start_blocked_label(self) -> &'static str {
+        match self {
+            Language::En => "Trackers blocked",
+            Language::Es => "Rastreadores bloqueados",
+        }
+    }
+
+    pub fn start_protection_on(self) -> &'static str {
+        match self {
+            Language::En => "Protection on",
+            Language::Es => "Protección activa",
+        }
+    }
+
+    pub fn start_protection_off(self) -> &'static str {
+        match self {
+            Language::En => "Protection off",
+            Language::Es => "Protección desactivada",
+        }
+    }
+
+    pub fn start_edit_widgets(self) -> &'static str {
+        match self {
+            Language::En => "Edit widgets",
+            Language::Es => "Editar widgets",
+        }
+    }
+
+    pub fn start_widgets_reset(self) -> &'static str {
+        match self {
+            Language::En => "Reset",
+            Language::Es => "Restablecer",
+        }
+    }
+
+    pub fn start_widget_apps(self) -> &'static str {
+        match self {
+            Language::En => "Quick access",
+            Language::Es => "Accesos rápidos",
+        }
+    }
+
+    pub fn start_widget_note(self) -> &'static str {
+        match self {
+            Language::En => "Quick note",
+            Language::Es => "Nota rápida",
+        }
+    }
+
+    pub fn start_widget_privacy(self) -> &'static str {
+        match self {
+            Language::En => "Privacy",
+            Language::Es => "Privacidad",
+        }
+    }
+
+    pub fn start_rail_label(self) -> &'static str {
+        match self {
+            Language::En => "Núcleo shortcuts",
+            Language::Es => "Accesos de Núcleo",
+        }
+    }
+
+    /// Label of the highlighted AI button in the browser chrome.
+    pub fn assistant(self) -> &'static str {
+        match self {
+            Language::En => "Assistant",
+            Language::Es => "Asistente",
+        }
+    }
+
+    pub fn assistant_subtitle(self) -> &'static str {
+        match self {
+            Language::En => "Ask about this page or anything else",
+            Language::Es => "Pregunta sobre esta página o lo que quieras",
+        }
+    }
+
+    pub fn assistant_new_chat(self) -> &'static str {
+        match self {
+            Language::En => "New chat",
+            Language::Es => "Nuevo chat",
+        }
+    }
+
+    pub fn assistant_welcome_title(self) -> &'static str {
+        match self {
+            Language::En => "How can I help?",
+            Language::Es => "¿En qué te ayudo?",
+        }
+    }
+
+    pub fn assistant_welcome_body(self) -> &'static str {
+        match self {
+            Language::En => "I can summarize the page you are viewing, pull out its key points or answer questions about it.",
+            Language::Es => "Puedo resumir la página que estás viendo, sacar sus puntos clave o responder preguntas sobre ella.",
+        }
+    }
+
+    pub fn assistant_summarize(self) -> &'static str {
+        match self {
+            Language::En => "Summarize page",
+            Language::Es => "Resumir página",
+        }
+    }
+
+    pub fn assistant_key_points(self) -> &'static str {
+        match self {
+            Language::En => "Key points",
+            Language::Es => "Puntos clave",
+        }
+    }
+
+    pub fn assistant_translate(self) -> &'static str {
+        match self {
+            Language::En => "Translate",
+            Language::Es => "Traducir",
+        }
+    }
+
+    pub fn assistant_input_placeholder(self) -> &'static str {
+        match self {
+            Language::En => "Ask about this page…",
+            Language::Es => "Pregunta sobre esta página…",
+        }
+    }
+
+    pub fn assistant_send(self) -> &'static str {
+        match self {
+            Language::En => "Send",
+            Language::Es => "Enviar",
+        }
+    }
+
+    pub fn assistant_thinking(self) -> &'static str {
+        match self {
+            Language::En => "Thinking…",
+            Language::Es => "Pensando…",
+        }
+    }
+
+    pub fn assistant_local_note(self) -> &'static str {
+        match self {
+            Language::En => "Offline summary · Connect Gemini for full AI answers",
+            Language::Es => "Resumen local · Conecta Gemini para respuestas completas con IA",
+        }
+    }
+
+    pub fn assistant_setup_title(self) -> &'static str {
+        match self {
+            Language::En => "Connect Gemini",
+            Language::Es => "Conecta Gemini",
+        }
+    }
+
+    pub fn assistant_setup_body(self) -> &'static str {
+        match self {
+            Language::En => "Núcleo uses Google Gemini's free API. Get a free key in Google AI Studio, paste it here and the Assistant works right away. The key stays on this computer.",
+            Language::Es => "Núcleo usa la API gratuita de Google Gemini. Consigue una clave gratis en Google AI Studio, pégala aquí y el Asistente funciona al instante. La clave se queda en este equipo.",
+        }
+    }
+
+    pub fn assistant_get_key(self) -> &'static str {
+        match self {
+            Language::En => "Get a free key",
+            Language::Es => "Conseguir clave gratis",
+        }
+    }
+
+    pub fn assistant_connect_hint(self) -> &'static str {
+        match self {
+            Language::En => "Free key at aistudio.google.com/apikey",
+            Language::Es => "Clave gratis en aistudio.google.com/apikey",
+        }
+    }
+
+    pub fn assistant_key_placeholder(self) -> &'static str {
+        match self {
+            Language::En => "Paste your API key",
+            Language::Es => "Pega tu clave API",
+        }
+    }
+
+    pub fn assistant_save_key(self) -> &'static str {
+        match self {
+            Language::En => "Save key",
+            Language::Es => "Guardar clave",
+        }
+    }
+
+    pub fn assistant_key_saved(self) -> &'static str {
+        match self {
+            Language::En => "Gemini connected",
+            Language::Es => "Gemini conectado",
+        }
+    }
+
+    pub fn assistant_change_key(self) -> &'static str {
+        match self {
+            Language::En => "Change key",
+            Language::Es => "Cambiar clave",
+        }
+    }
+
+    pub fn assistant_key_required(self) -> &'static str {
+        match self {
+            Language::En => "Paste a valid API key first.",
+            Language::Es => "Pega primero una clave API válida.",
+        }
+    }
+
+    pub fn assistant_remove_key(self) -> &'static str {
+        match self {
+            Language::En => "Remove saved key",
+            Language::Es => "Quitar clave guardada",
+        }
+    }
+
+    pub fn assistant_timeout(self) -> &'static str {
+        match self {
+            Language::En => "The request took too long. Check your connection and try again.",
+            Language::Es => "La solicitud tardó demasiado. Revisa tu conexión e inténtalo de nuevo.",
+        }
+    }
+
+    pub fn assistant_no_page(self) -> &'static str {
+        match self {
+            Language::En => "Open a web page to summarize it.",
+            Language::Es => "Abre una página web para resumirla.",
+        }
+    }
+
+    pub fn assistant_too_short(self) -> &'static str {
+        match self {
+            Language::En => "This page does not have enough readable text to summarize.",
+            Language::Es => "Esta página no tiene suficiente texto legible para resumir.",
+        }
+    }
+
+    pub fn assistant_connect_for_ai(self) -> &'static str {
+        match self {
+            Language::En => "Connect Gemini to translate pages and chat with AI. You can get a free key in Google AI Studio.",
+            Language::Es => "Conecta Gemini para traducir páginas y chatear con IA. Puedes conseguir una clave gratis en Google AI Studio.",
+        }
+    }
+
+    pub fn assistant_cancel(self) -> &'static str {
+        match self {
+            Language::En => "Cancel",
+            Language::Es => "Cancelar",
+        }
+    }
+
+    pub fn assistant_error_title(self) -> &'static str {
+        match self {
+            Language::En => "Could not get an answer",
+            Language::Es => "No se pudo obtener respuesta",
+        }
+    }
+
+    pub fn assistant_context(self, title: &str) -> String {
+        match self {
+            Language::En => format!("Using this page: {title}"),
+            Language::Es => format!("Usando esta página: {title}"),
+        }
+    }
+
+    // ── Account panel ────────────────────────────────────────────────────────
+    pub fn account_title(self) -> &'static str {
+        match self {
+            Language::En => "Google account",
+            Language::Es => "Cuenta de Google",
+        }
+    }
+
+    pub fn account_desc(self) -> &'static str {
+        match self {
+            Language::En => "Link your Google account to keep Gmail, YouTube and other Google sites signed in in Núcleo.",
+            Language::Es => "Vincula tu cuenta de Google para mantener Gmail, YouTube y otras webs de Google con la sesión iniciada en Núcleo.",
+        }
+    }
+
+    pub fn account_sign_in(self) -> &'static str {
+        match self {
+            Language::En => "Sign in with Google",
+            Language::Es => "Iniciar sesión con Google",
+        }
+    }
+
+    pub fn account_linked(self) -> &'static str {
+        match self {
+            Language::En => "Google account linked",
+            Language::Es => "Cuenta de Google vinculada",
+        }
+    }
+
+    pub fn account_linked_desc(self) -> &'static str {
+        match self {
+            Language::En => "Google sites stay signed in in this browser profile until you sign out.",
+            Language::Es => "Las webs de Google mantienen la sesión iniciada en este perfil hasta que cierres sesión.",
+        }
+    }
+
+    pub fn account_open(self) -> &'static str {
+        match self {
+            Language::En => "Open my account",
+            Language::Es => "Abrir mi cuenta",
+        }
+    }
+
+    pub fn account_sign_out(self) -> &'static str {
+        match self {
+            Language::En => "Sign out",
+            Language::Es => "Cerrar sesión",
+        }
+    }
+
+    pub fn account_note(self) -> &'static str {
+        match self {
+            Language::En => "Núcleo opens Google's own sign-in page. Your password is typed on Google's page and is never seen by Núcleo.",
+            Language::Es => "Núcleo abre la página de inicio de sesión de Google. Tu contraseña se escribe en la página de Google y Núcleo nunca la ve.",
+        }
+    }
+
+    pub fn favorites(self) -> &'static str {
+        match self {
+            Language::En => "Favorites",
+            Language::Es => "Favoritos",
+        }
+    }
+
+    pub fn favorites_empty(self) -> &'static str {
+        match self {
+            Language::En => "No favorites yet",
+            Language::Es => "Aún no hay favoritos",
         }
     }
 
@@ -844,8 +1211,15 @@ impl Language {
     // ── Start page background ────────────────────────────────────────────────
     pub fn start_gear(self) -> &'static str {
         match self {
-            Language::En => "Change background",
-            Language::Es => "Cambiar fondo",
+            Language::En => "Settings and background",
+            Language::Es => "Configuración y fondo",
+        }
+    }
+
+    pub fn start_open_settings(self) -> &'static str {
+        match self {
+            Language::En => "Open Núcleo settings",
+            Language::Es => "Abrir ajustes de Núcleo",
         }
     }
 
@@ -1187,63 +1561,6 @@ impl Language {
         }
     }
 
-    // ── Account panel ────────────────────────────────────────────────────────
-    pub fn account_title(self) -> &'static str {
-        match self {
-            Language::En => "Google account",
-            Language::Es => "Cuenta de Google",
-        }
-    }
-
-    pub fn account_desc(self) -> &'static str {
-        match self {
-            Language::En => "Link your Google account to keep Gmail, YouTube and other Google sites signed in in Núcleo.",
-            Language::Es => "Vincula tu cuenta de Google para mantener Gmail, YouTube y otras webs de Google con la sesión iniciada en Núcleo.",
-        }
-    }
-
-    pub fn account_sign_in(self) -> &'static str {
-        match self {
-            Language::En => "Sign in with Google",
-            Language::Es => "Iniciar sesión con Google",
-        }
-    }
-
-    pub fn account_linked(self) -> &'static str {
-        match self {
-            Language::En => "Google account linked",
-            Language::Es => "Cuenta de Google vinculada",
-        }
-    }
-
-    pub fn account_linked_desc(self) -> &'static str {
-        match self {
-            Language::En => "Google sites stay signed in in this browser profile until you sign out.",
-            Language::Es => "Las webs de Google mantienen la sesión iniciada en este perfil hasta que cierres sesión.",
-        }
-    }
-
-    pub fn account_open(self) -> &'static str {
-        match self {
-            Language::En => "Open my account",
-            Language::Es => "Abrir mi cuenta",
-        }
-    }
-
-    pub fn account_sign_out(self) -> &'static str {
-        match self {
-            Language::En => "Sign out",
-            Language::Es => "Cerrar sesión",
-        }
-    }
-
-    pub fn account_note(self) -> &'static str {
-        match self {
-            Language::En => "Núcleo opens Google's own sign-in page. Your password is typed on Google's page and is never seen by Núcleo.",
-            Language::Es => "Núcleo abre la página de inicio de sesión de Google. Tu contraseña se escribe en la página de Google y Núcleo nunca la ve.",
-        }
-    }
-
     // ── Extensions panel ─────────────────────────────────────────────────────
     pub fn extensions_panel_title(self) -> &'static str {
         match self {
@@ -1333,6 +1650,13 @@ impl Language {
         match self {
             Language::En => "Installing extension in Núcleo…",
             Language::Es => "Instalando extensión en Núcleo…",
+        }
+    }
+
+    pub fn store_install_button(self) -> &'static str {
+        match self {
+            Language::En => "Install in Núcleo",
+            Language::Es => "Instalar en Núcleo",
         }
     }
 

@@ -77,16 +77,8 @@ impl EngineId {
 
     pub fn placeholder(self, language: Language) -> String {
         match language {
-            Language::En => format!(
-                "Search with {} ({}) or type an address",
-                self.name(),
-                self.provider()
-            ),
-            Language::Es => format!(
-                "Busca con {} ({}) o escribe una dirección",
-                self.name(),
-                self.provider()
-            ),
+            Language::En => "Ask Núcleo AI or type a URL".to_string(),
+            Language::Es => "Pregunta a Núcleo IA o escribe una URL".to_string(),
         }
     }
 
@@ -240,11 +232,11 @@ mod tests {
     fn english_and_spanish_strings() {
         assert_eq!(
             EngineId::Tor.placeholder(Language::En),
-            "Search with Tor (DuckDuckGo) or type an address"
+            "Ask Núcleo AI or type a URL"
         );
         assert_eq!(
             EngineId::Chrononium.placeholder(Language::Es),
-            "Busca con Chrononium (Google) o escribe una dirección"
+            "Pregunta a Núcleo IA o escribe una URL"
         );
         assert_eq!(EngineId::Tor.tagline(Language::En), "DuckDuckGo · privacy");
         assert_eq!(EngineId::Tor.tagline(Language::Es), "DuckDuckGo · privacidad");

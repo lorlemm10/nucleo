@@ -43,6 +43,13 @@ pub struct Config {
     pub page_theme: PageTheme,
     /// Extension ids shown as quick buttons in the toolbar.
     pub pinned_extensions: Vec<String>,
+    /// API key for the built-in Assistant (Google Gemini by default).
+    pub ai_api_key: String,
+    /// Model name for the Assistant. Empty uses the default Gemini model.
+    pub ai_model: String,
+    /// Optional OpenAI-compatible endpoint (for example Groq or a local
+    /// server). Empty uses Google Gemini's OpenAI-compatible endpoint.
+    pub ai_base_url: String,
 }
 
 impl Default for Config {
@@ -55,6 +62,9 @@ impl Default for Config {
             start_background: String::new(),
             page_theme: PageTheme::Auto,
             pinned_extensions: Vec::new(),
+            ai_api_key: String::new(),
+            ai_model: String::new(),
+            ai_base_url: String::new(),
         }
     }
 }
@@ -191,6 +201,15 @@ pub fn parse(text: &str) -> Config {
             "pinned_extensions" | "extensions_pinned" => {
                 config.pinned_extensions = parse_pinned(value);
             }
+            "ai_api_key" | "ai_key" | "gemini_api_key" => {
+                config.ai_api_key = value.trim().to_string();
+            }
+            "ai_model" | "ai_modelo" => {
+                config.ai_model = value.trim().to_string();
+            }
+            "ai_base_url" | "ai_url" | "openai_base_url" => {
+                config.ai_base_url = value.trim().trim_end_matches('/').to_string();
+            }
             _ => {}
         }
     }
@@ -199,14 +218,17 @@ pub fn parse(text: &str) -> Config {
 
 pub fn serialize(config: &Config) -> String {
     format!(
-        "engine={}\nlanguage={}\nhardware_acceleration={}\nadblock={}\nstart_background={}\npage_theme={}\npinned_extensions={}\n",
+        "engine={}\nlanguage={}\nhardware_acceleration={}\nadblock={}\nstart_background={}\npage_theme={}\npinned_extensions={}\nai_api_key={}\nai_model={}\nai_base_url={}\n",
         config.engine.id(),
         config.language.id(),
         if config.hardware_acceleration { "on" } else { "off" },
         if config.adblock { "on" } else { "off" },
         config.start_background,
         config.page_theme.id(),
-        config.pinned_extensions.join(",")
+        config.pinned_extensions.join(","),
+        config.ai_api_key,
+        config.ai_model,
+        config.ai_base_url
     )
 }
 
@@ -323,6 +345,9 @@ mod tests {
             start_background: "color:#123abc".to_string(),
             page_theme: PageTheme::Dark,
             pinned_extensions: vec!["abcdefghijklmnopabcdefghijklmnop".to_string()],
+            ai_api_key: "test-key".to_string(),
+            ai_model: "gemini-3.8-flash".to_string(),
+            ai_base_url: "https://example.com/v1".to_string(),
         };
         let text = serialize(&config);
         assert!(text.contains("engine=chrononium"));
